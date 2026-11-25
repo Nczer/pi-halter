@@ -33,6 +33,31 @@ function titleReason(reason: string): string {
   );
 }
 
+/**
+ * The judge's own word for why a /dspa prompt exists although the floor
+ * passed — it becomes the title (`DSPA · <reason>`), because the title is the
+ * one line that stays visible when the body scrolls. An operation CATEGORY
+ * title ("Bash", "Write", "Bash + Path") says nothing here: the floor had no
+ * objection, so the judge is what triggered the prompt. Only `genericTitle`
+ * prompts get the replacement (BuiltPrompt.genericTitle) — a title that
+ * already carries a fact (`⚠️ Write outside cwd`, `⚠️ blender`,
+ * `Allow blender read this session?`) says more than a category ever did.
+ *
+ * Null → no overwrite: a judge that produced nothing leaves the floor's
+ * `· judge invalid: …` note as the only evidence, and a `DSPA · no verdict`
+ * title would read like a stop that never happened.
+ */
+function judgeDeclineReason(dspa: DspaFallthrough): string | null {
+  const v = dspa.verdict;
+  if (!v) return null;
+  if (v.approve === "approve") {
+    // Q4: the only reason an approving verdict did not auto-allow is the
+    // stage's risk authority (stage 1 needs low, stage 2 low or medium).
+    return dspa.stage === 2 ? "risk > medium" : "risk > low";
+  }
+  return `judge ${v.approve}${v.risk ? ` (${v.risk})` : ""}`;
+}
+
 /** Result of showing a permission prompt to the user. */
 interface PromptFlowResult {
   /** User confirmed (yes or always). */
@@ -172,7 +197,7 @@ export async function showPrompt(
           ...prompt,
           body:
             judgeVerdictBlock(dspa.verdict, dspa.stage!, "advisory") +
-            (rest ? `\n${rest}` : ""),
+            (rest ? `\n\n${rest}` : ""),
         };
       }
       if (dspa.note) {
@@ -192,7 +217,14 @@ export async function showPrompt(
           : "risk > low"
         : undefined;
       const block = judgeVerdictBlock(dspa.verdict, dspa.stage!, note);
-      prompt = { ...prompt, body: prompt.body ? `${prompt.body}\n${block}` : block };
+      const decline = prompt.genericTitle ? judgeDeclineReason(dspa) : null;
+      prompt = {
+        ...prompt,
+        ...(decline ? { title: `DSPA · ${decline}` } : {}),
+        // The verdict block is a different speaker from the operation's signal
+        // bullets — the blank line says so.
+        body: prompt.body ? `${prompt.body}\n\n${block}` : block,
+      };
       if (dspa.note) {
         prompt = { ...prompt, body: prompt.body + `\n· ${dspa.note}` };
       }
@@ -243,7 +275,12 @@ export async function showPrompt(
       const verdict = v2 ?? v1;
       if (verdict) {
         dspatVerdict = verdict;
-        prompt = { ...prompt, body: prompt.body + "\n" + judgeVerdictBlock(verdict, v2 ? 2 : 1) };
+        prompt = {
+          ...prompt,
+          body: prompt.body
+            ? `${prompt.body}\n\n${judgeVerdictBlock(verdict, v2 ? 2 : 1)}`
+            : judgeVerdictBlock(verdict, v2 ? 2 : 1),
+        };
       } else {
         // Both stages failed (auth, timeout, bad reply) — surface it, with
         // judge()'s typed class, instead of silently showing a bare prompt.
@@ -382,7 +419,7 @@ export async function showPrompt(
                     : undefined,
                 )
               : `· call again — stage 2 produced no verdict (${judgeFailPhrase(o2) || "no verdict returned"})`;
-            return { autoAllowed: false, body: baseBody + "\n" + block };
+            return { autoAllowed: false, body: baseBody ? `${baseBody}\n\n${block}` : block };
           },
         }
       : undefined;

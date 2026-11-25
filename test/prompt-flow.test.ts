@@ -46,6 +46,9 @@ vi.mock("../ui/prompt-builder", async (importOriginal) => ({
   // the decision's fetchable forms (the builder, not the flow, computes it).
   buildPrompt: (decision?: any) => ({
     title: "T",
+    // The builder marks which titles are replaceable categories
+    // (prompt-builder.ts: genericTitle); a tool prompt's is not.
+    ...(decision?.promptData?.type === "bash" ? { genericTitle: true } : {}),
     body: "B",
     pathGrantDirs: ["/x/a", "/x/b"],
     resolverDirs: ["/x/a", "/x/b"],
@@ -362,7 +365,46 @@ describe("/dspa fall-through", () => {
       stage: 1,
     };
     await showPrompt(bashDecision(), ctx, store, dspa);
-    expect(shownPrompt().body).toContain("→ APPROVE (medium, s1) · risk > low");
+    expect(shownPrompt().body).toContain("B\n\nE.\n→ APPROVE (medium, s1) · risk > low");
+    // The title is what stays visible when the body scrolls, so it carries the
+    // decline reason, not the operation's category ("Bash").
+    expect(shownPrompt().title).toBe("DSPA · risk > low");
+  });
+
+  it("gate ok, stage-2 approve → the title names stage 2's authority", async () => {
+    const dspa: DspaFallthrough = {
+      gate: { ok: true },
+      verdict: { model: "llama-cpp/qwen", explanation: "E.", approve: "approve", risk: "medium", reason: "r", latencyMs: 10, cached: false },
+      stage: 2,
+    };
+    await showPrompt(bashDecision(), ctx, store, dspa);
+    expect(shownPrompt().title).toBe("DSPA · risk > medium");
+  });
+
+  it("gate ok, no verdict → the operation keeps its own title", async () => {
+    // `DSPA · no verdict` would read like a stop that never happened; the
+    // `· judge invalid: …` body line is the honest evidence.
+    const dspa: DspaFallthrough = { gate: { ok: true }, verdict: null, stage: null, note: "judge invalid: session model not resolvable" };
+    await showPrompt(bashDecision(), ctx, store, dspa);
+    expect(shownPrompt().title).toBe("T");
+    expect(shownPrompt().body).toContain("· judge invalid: session model not resolvable");
+  });
+
+  it("a non-generic title (file / tool) keeps its own wording", async () => {
+    // The floor passes for a tool exec/egress and for a file write inside the
+    // manual write bar (dspa-gate.ts), so a judge decline reaches those too —
+    // and their titles carry the tool name or the path, which outrank a category.
+    const dspa: DspaFallthrough = {
+      gate: { ok: true },
+      verdict: { model: "llama-cpp/qwen", explanation: "E.", approve: "deny", risk: "high", reason: "r", latencyMs: 10, cached: false },
+      stage: 2,
+    };
+    await showPrompt(
+      { kind: "prompt", promptData: { type: "tool", tool: "blender", gate: "exec", cwd: "/x", relativeToolIds: [] } } as any,
+      ctx, store, dspa,
+    );
+    expect(shownPrompt().title).toBe("T");
+    expect(shownPrompt().body).toContain("→ REJECT (high, s2)");
   });
 
   it("gate ok, deny verdict → REJECT without the not-auto-allowed note", async () => {
@@ -375,6 +417,7 @@ describe("/dspa fall-through", () => {
     const body = shownPrompt().body;
     expect(body).toContain("→ REJECT (high, s2)");
     expect(body).not.toContain("risk >");
+    expect(shownPrompt().title).toBe("DSPA · judge deny (high)");
   });
 
   it("gate blocked on untrusted package → title + advisory verdict block (D10)", async () => {
@@ -409,8 +452,9 @@ describe("/dspa fall-through", () => {
     await showPrompt(decision, ctx, store, dspa);
     const body = shownPrompt().body;
     expect(shownPrompt().title).toBe("DSPA · untrusted package (npx evil-pkg)");
-    // The verdict block leads the body (the freshest word on the operation).
-    expect(body).toContain("Dev tool in use this session.\n→ APPROVE (low, s2) · advisory");
+    // The verdict block leads the body (the freshest word on the operation),
+    // blank-line separated from the floor's signal bullets — different speakers.
+    expect(body).toContain("Dev tool in use this session.\n→ APPROVE (low, s2) · advisory\n\nB");
     // the prompt offers the Trust option for the fetchable form
     expect((shownPrompt() as any).trustPackages).toEqual(["evil-pkg"]);
   });

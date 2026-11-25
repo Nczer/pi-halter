@@ -11,6 +11,12 @@ import type { ResolutionMap } from "../judge/path-resolver";
 
 export interface BuiltPrompt {
   title: string;
+  /** The title is an operation CATEGORY (Bash / Write / Path / Bash + Path /
+   *  Credential, optionally `⚠️`-prefixed; or a file prompt's bare action word)
+   *  rather than a question or a location fact — the only kind a /dspa decline
+   *  may replace. Titles that already carry a fact (`⚠️ Write outside cwd`,
+   *  `Allow blender read this session?`, `⚠️ blender`) keep it. */
+  genericTitle?: boolean;
   body: string;
   tier2Everything: { title: string; body: string };
   tier2Paths?: { title: string; body: string };
@@ -416,7 +422,7 @@ function buildBashPrompt(
     ? dirGrantLabel(pathGrantDirs, writeDirs)
     : undefined;
 
-  return { title, body, tier2Everything, tier2Paths, includePathsOption, includeFileOption: false, includeBroaderOption: false, includeAlwaysOption, alwaysLabel, alwaysPathsLabel, pathGrantDirs, trustPackages: trustPackages.length > 0 ? trustPackages : undefined, resolverDirs: resolverDirs.length > 0 ? resolverDirs : undefined, writeGrantDirs: writeGrantDirs && writeGrantDirs.length > 0 ? writeGrantDirs : undefined };
+  return { title, genericTitle: true, body, tier2Everything, tier2Paths, includePathsOption, includeFileOption: false, includeBroaderOption: false, includeAlwaysOption, alwaysLabel, alwaysPathsLabel, pathGrantDirs, trustPackages: trustPackages.length > 0 ? trustPackages : undefined, resolverDirs: resolverDirs.length > 0 ? resolverDirs : undefined, writeGrantDirs: writeGrantDirs && writeGrantDirs.length > 0 ? writeGrantDirs : undefined };
 }
 
 // ── File prompt ──
@@ -480,6 +486,7 @@ function buildFilePrompt(
     const kept = broaderPaths.filter((b) => !covered(b.dir));
     return {
       title: action,
+      genericTitle: true,
       // Bare path: the title names the action and the parenthetical flags
       // carry the warnings. `Path:` + a second line said the same thing.
       body: `${displayPath}${warnLine}${symlinkLine}${existsNote}`,
@@ -591,7 +598,7 @@ function buildToolPrompt(data: ToolPromptData): BuiltPrompt {
     // write look arbitrary (joplin `edit`, 2026-11-18).
     if (note) body += `\n\u2139\ufe0f ${note}`;
     const args = data.argsPreview ? capPreview(stripBraces(data.argsPreview)) : "";
-    if (args) body += `\nArguments:\n${args}`;
+    if (args) body += `\nArguments:\n${indentBlock(args)}`;
     return {
       title: `Allow ${tool} ${data.consentKind} this session?`,
       body,
@@ -610,7 +617,7 @@ function buildToolPrompt(data: ToolPromptData): BuiltPrompt {
   if (gate === "egress") {
     let body = label;
     const args = data.argsPreview ? capPreview(stripBraces(data.argsPreview)) : "";
-    if (args) body += `\nArguments:\n${args}`;
+    if (args) body += `\nArguments:\n${indentBlock(args)}`;
     body += `\n⚠️ ${note ?? "Data egress — the arguments leave the machine."}`;
     return {
       title: `⚠️ ${tool} (egress)`,
@@ -631,9 +638,9 @@ function buildToolPrompt(data: ToolPromptData): BuiltPrompt {
   // exec / file — Always grants the whole tool.
   let body = label;
   if (gate === "exec") {
-    if (data.script) body += `\nScript:\n${truncateLongCommand(data.script)}`;
+    if (data.script) body += `\nScript:\n${indentBlock(truncateLongCommand(data.script))}`;
     const args = data.argsPreview ? capPreview(stripBraces(data.argsPreview)) : "";
-    if (args) body += `\nArguments:\n${args}`;
+    if (args) body += `\nArguments:\n${indentBlock(args)}`;
     body += `\n\u26a0\ufe0f ${note ?? "Executes code in an external tool."}`;
   } else {
     const target = data.resolved ?? "(unresolved)";
@@ -661,6 +668,20 @@ function buildToolPrompt(data: ToolPromptData): BuiltPrompt {
     alwaysLabel: `${tool}:*`,
     pathGrantDirs: [],
   };
+}
+
+/**
+ * Indent each non-empty line of a nested payload block (Arguments / Script)
+ * by 2 spaces. The block is the dialog's only multi-line content that is not
+ * an operator-facing sentence; flush-left, its continuation rows read as
+ * further bullets of the prompt (wrapToWidth has no hanging indent). Empty
+ * lines stay empty — no trailing whitespace on a blank row.
+ */
+function indentBlock(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => (l ? `  ${l}` : l))
+    .join("\n");
 }
 
 /** Strip outer JSON braces from an args preview (cleaner inline look). */

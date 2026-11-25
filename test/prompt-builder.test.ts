@@ -61,6 +61,23 @@ describe("bash body content", () => {
   it("title is Bash when only command needs approval", () => {
     const prompt = buildPrompt(bashDecision({ needsCommandApproval: true }));
     expect(prompt.title).toBe("Bash");
+    // The category title is what a /dspa decline replaces (prompt-flow.ts).
+    expect(prompt.genericTitle).toBe(true);
+  });
+
+  it("the bare category titles are marked generic; a location title is not", () => {
+    const file = buildPrompt(fileDecision({ action: "Write", isWriteOp: true }));
+    expect(file.title).toBe("Write"); // inside cwd — the bare action word
+    expect(file.genericTitle).toBe(true);
+    const outside = buildPrompt(fileDecision({
+      action: "Write",
+      isWriteOp: true,
+      filePath: "/etc/hosts",
+      resolved: "/etc/hosts",
+      outsideDir: "/etc",
+    }));
+    expect(outside.title).toBe("⚠️ Write outside cwd"); // a fact, not a category
+    expect(outside.genericTitle).toBeUndefined();
   });
 
   it("renders an unverifiable-glob stop honestly, not as a credential match", () => {

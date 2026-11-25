@@ -255,7 +255,9 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
 
 /** Show a tier-2 confirmation ("Always Yes" / "Back"). Returns true on confirm. */
 async function confirmAlways(ctx: ExtensionContext, title: string, body: string): Promise<boolean> {
-  const idx = await selectIndex(ctx, title + "\n" + body, ["Always Yes", "Back"]);
+  // An empty body would leave a trailing newline — a blank row above the
+  // options for a confirmation that has nothing to explain.
+  const idx = await selectIndex(ctx, body ? `${title}\n${body}` : title, ["Always Yes", "Back"]);
   return idx === Tier2.Confirm;
 }
 
@@ -369,8 +371,9 @@ export async function twoTierAlwaysPrompt(
         const block = await judge!.explain();
         activePrompt = {
           ...activePrompt,
+          // Blank line: the verdict is a different speaker from the bullets.
           body: block
-            ? activePrompt.body + "\n" + block
+            ? (activePrompt.body ? `${activePrompt.body}\n\n${block}` : block)
             : activePrompt.body + "\n⚠️ Judge: no verdict (call failed or reply unparseable)",
         };
         judgeExplained = true;
@@ -410,8 +413,9 @@ export async function twoTierAlwaysPrompt(
       // and the body says what happened.
       activePrompt = {
         ...activePrompt,
+        // Blank line: the verdict is a different speaker from the bullets.
         body: block
-          ? activePrompt.body + "\n" + block
+          ? (activePrompt.body ? `${activePrompt.body}\n\n${block}` : block)
           : activePrompt.body + "\n⚠️ Judge: no verdict (call failed or reply unparseable)",
       };
       judgeExplained = true;

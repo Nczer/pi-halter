@@ -226,6 +226,7 @@ describe("buildPrompt: tool prompts", () => {
     const p = buildPrompt({ kind: "prompt", promptData: pd });
     expect(p.title).toContain("blender");
     expect(p.body).toContain("Script:");
+    expect(p.body).toContain("Script:\n  import bpy"); // the payload nests under its header
     expect(p.body).toContain("import bpy");
     expect(p.body).toContain("Blender");
     expect(p.alwaysLabel).toBe("blender:*");
@@ -269,11 +270,13 @@ describe("buildPrompt: tool prompts", () => {
     // dialog-sized: the payload is capped (the judge packet still gets it whole)
     expect([...p.body].length).toBeLessThan(1000);
     expect(p.body).toContain("chars elided)");
-    expect(p.body).toContain("+ 0 ");
+    expect(p.body).toContain("Arguments:\n  + 0 "); // the payload nests under its header
     expect(p.body).toContain("+ 39 ");
-    // every line is clipped to the dialog's width
-    for (const l of p.body.split("\n").filter((x) => x.startsWith("+ "))) {
-      expect([...l].length).toBeLessThanOrEqual(91); // 90 + the ellipsis
+    // every line is clipped to the dialog's width (past the 2-space indent)
+    const payload = p.body.split("\n").filter((x) => x.startsWith("  + "));
+    expect(payload.length).toBeGreaterThan(0);
+    for (const l of payload) {
+      expect([...l.slice(2)].length).toBeLessThanOrEqual(91); // 90 + the ellipsis
     }
   });
 
