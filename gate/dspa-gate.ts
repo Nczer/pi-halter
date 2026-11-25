@@ -557,7 +557,7 @@ const LOOPBACK_EGRESS_CMDS = new Set(["curl", "wget"]);
 
 /** Host part of an http(s) URL match (scheme stripped, port/brackets kept). */
 function urlHost(url: string): string {
-  return url.replace(/^https?:\/\//, "").split("/")[0];
+  return url.replace(/^https?:\/\//i, "").split(/[/?#]/)[0];
 }
 
 /** Strict 127.0.0.0/8 quad (each octet ≤ 255). */
@@ -572,8 +572,7 @@ const LOOPBACK_V4_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
  */
 function isLoopbackHost(hostWithPort: string): boolean {
   let h = hostWithPort;
-  // Strip userinfo BEFORE checking `[`: `http://[::1]@evil.example/x` carries
-  // `evil.example` as the real host, not `[::1]`.
+  if (h.includes("\\")) return false;
   const at = h.lastIndexOf("@");
   if (at !== -1) h = h.slice(at + 1);
   if (h.startsWith("[")) {

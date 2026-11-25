@@ -2206,7 +2206,7 @@ export async function parseCommand(
 }> {
   const parser = await getParser();
   const tree = parser.parse(command);
-  if (!tree) return { segments: [], words: [], paths: [], writePaths: [], bodyWritePaths: [], opaque: [], assignments: [], hasParseError: false, hops: [], unsets: [], obscuredArgv0: [], heredocStrippedCommand: command };
+  if (!tree) return { segments: [], words: [], paths: [], writePaths: [], bodyWritePaths: [], opaque: [], assignments: [], hasParseError: true, hops: [], unsets: [], obscuredArgv0: [], heredocStrippedCommand: command };
 
   try {
     // Check for ERROR nodes in the AST (malformed bash)

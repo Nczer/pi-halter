@@ -26,21 +26,22 @@ export function decideFile(req: FileRequest, store: Store, opts?: DecideOptions)
   // are never judged — their fast paths are unaffected.
   const isWriteOp = req.toolName !== "read";
   const judged = isWriteOp && !!opts?.judgeWriteAutoAllows;
-  if (!judged && isProjectPiPathResolved(resolved, req.cwd)) return { kind: "auto-allow" };
+  // Exact file-level session grants (user explicitly approved this exact file)
   if (!isWriteOp && store.hasAllowedReadPath(resolved)) return { kind: "auto-allow" };
   if (!isWriteOp && store.hasAllowedWritePath(resolved)) return { kind: "auto-allow" }; // write implies read
   if (!judged && store.hasAllowedWritePath(resolved)) return { kind: "auto-allow" };
 
-  // Session auto-allowed dirs (write dirs imply read) — checks membership directly, no Set copy
-  if (!isWriteOp) {
-    if (store.isInsideAllowedDir(resolved, "read")) return { kind: "auto-allow" };
-  } else if (!judged && store.isInsideAllowedDir(resolved, "write")) {
-    return { kind: "auto-allow" };
+  // Directory-level and .pi auto-allows MUST NOT bypass credential / warnPaths checks
+  if (!warnResult.warned) {
+    if (!judged && isProjectPiPathResolved(resolved, req.cwd)) return { kind: "auto-allow" };
+    if (!isWriteOp) {
+      if (store.isInsideAllowedDir(resolved, "read")) return { kind: "auto-allow" };
+    } else if (!judged && store.isInsideAllowedDir(resolved, "write")) {
+      return { kind: "auto-allow" };
+    }
+    if (!isWriteOp && isAllowedReadPath(resolved)) return { kind: "auto-allow" };
+    if (!judged && isAllowedWritePath(resolved)) return { kind: "auto-allow" };
   }
-
-  // Static config paths
-  if (!isWriteOp && isAllowedReadPath(resolved)) return { kind: "auto-allow" };
-  if (!judged && isAllowedWritePath(resolved)) return { kind: "auto-allow" };
 
   // Read of a path that does not exist: nothing can be read (ENOENT) —
   // auto-allow in every mode instead of a prompt. Warned (credential-

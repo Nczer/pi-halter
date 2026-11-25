@@ -56,7 +56,7 @@ export const FastAllowRule: BashRule = (req) => {
   if (CREDENTIAL_SCAN_RE.test(req.command)) return null;
   const dequotedCmd = tokenizeSegment(req.command).join(" ");
   if (CREDENTIAL_SCAN_RE.test(dequotedCmd)) return null;
-  if (/[*?\[\]]/.test(req.command)) return null;
+  if (/[*?\[\]{}]/.test(req.command)) return null;
 
   // Escape sequences outside quotes can hide paths (e.g., \/etc\/passwd).
   // stripQuotedStrings only strips quotes, not bare backslashes.
@@ -90,26 +90,16 @@ export const FastAllowRule: BashRule = (req) => {
   if (checkBareRelativeTokens(quotedTokens, req.cwd)) return null;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
-    // $VAR / $(…) / backtick arguments are computed values — the runtime
-    // location is unknown. Only the analysis (closed-set $HOME/$PWD expansion
-    // + opaque-var markers) can judge them; never fast-allow.
     if (token.includes("$") || token.includes("`")) return null;
-    // FastAllowRule is for unconditionally-safe commands with no outside-cwd paths.
-    // ANY path-like token (quoted, escaped, or flag-embedded) must fall through.
-    if (token.startsWith("/") || token.startsWith("~/") || token.startsWith("./") || token.startsWith("../")) {
+    // Any slash (sub/../../etc/passwd, symlink-dir/file, -f/etc/passwd),
+    // parent ref, or tilde must go through full AST + realpath analysis.
+    if (token.includes("/") || token === ".." || token.startsWith("~")) {
       return null;
     }
-    // Bare location tokens the prefix checks above miss: `..` (the parser
-    // collects it as a path — the full pipeline judges it against the base,
-    // so `ls ..` must not fast-allow) and word-initial `~`/`~user` (tilde
-    // expansion — `du ~` is a recursive $HOME read, outside the bar).
-    if (token === ".." || token.startsWith("~")) return null;
-    // --flag=/abs/path embeds a path that isn't caught by the prefix checks above.
-    // Fall through to SafetyRule so tree-sitter handles it properly.
     const eqIdx = token.indexOf("=");
     if (eqIdx > 0) {
       const val = token.slice(eqIdx + 1);
-      if (val.startsWith("/") || val.startsWith("~/") || val.startsWith("./") || val.startsWith("../")) {
+      if (val.includes("/") || val === ".." || val.startsWith("~")) {
         return null;
       }
     }

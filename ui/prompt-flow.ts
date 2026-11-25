@@ -312,8 +312,15 @@ export async function showPrompt(
             // D17: the retry's stage-2 verdict vs the carried stage-1
             // verdict is a stage pair too — log its disagreement.
             if (dspa.stage === 1 && dspa.verdict) logJudgeDiff(pd, "dspa", dspa.verdict, v2);
+            // D19: no judge verdict may auto-allow a write outside the manual write bar.
+            const writeOutside = v2?.writes?.length
+              ? v2.writes.filter((w) => !store.isInsideAllowedDir(w, "write") && !store.hasAllowedWritePath(w))
+              : [];
             const allows =
-              v2 && v2.approve === "approve" && (v2.risk === "low" || v2.risk === "medium");
+              v2 &&
+              v2.approve === "approve" &&
+              (v2.risk === "low" || v2.risk === "medium") &&
+              writeOutside.length === 0;
             // dspaRetryApproved writes the judge-ledger path report itself —
             // logging it here too would write the same verdict to it twice.
             if (v2 && !allows) logJudgePaths(pd, store, v2, "dspa", ctx);

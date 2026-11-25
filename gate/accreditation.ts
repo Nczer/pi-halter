@@ -78,7 +78,7 @@ export function credentialAccreditation(
     // V-c / G1: one name-shaped path (a store, a standalone keyfile, an env
     // file) keeps the whole stop absolute — an accreditation is not a keyring.
     if (!isAccreditableCredentialPath(f.path)) return NO_GRANT;
-    if (written.some((w) => w === f.path || under(w, f.path))) return NO_GRANT;
+    if (written.some((w) => !w.startsWith("/") || w === f.path || under(w, f.path) || under(f.path, w))) return NO_GRANT;
     if (!store.isInsideAccreditedDir(f.path)) pending.push(f.path);
   }
 

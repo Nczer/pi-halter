@@ -241,6 +241,7 @@ async function analyzeSubstBodies(
   const writePaths: string[] = [];
   const reasons: string[] = [];
   let credential: string | null = null;
+  let innerSimple = true;
   if (depth > SUBST_MAX_DEPTH) {
     return { byParent, words, writePaths, simple: false, unsafe: true, reasons: [`command substitution nested beyond ${SUBST_MAX_DEPTH} levels`], credential };
   }
@@ -293,13 +294,15 @@ async function analyzeSubstBodies(
       words.push(...inner.words);
       writePaths.push(...inner.writePaths);
       if (inner.reasons.length) reasons.push(...inner.reasons);
+      if (inner.credential && !credential) credential = inner.credential;
+      innerSimple &&= inner.simple;
       if (inner.unsafe) return { byParent, words, writePaths, simple: false, unsafe: true, reasons, credential };
     }
   }
   const analyses = await Promise.all(
     work.map(({ seg, base }) => analyzeSegment(seg, base ?? UNKNOWN_BASE_CWD, base !== null)),
   );
-  let simple = true;
+  let simple = innerSimple;
   let unsafe = false;
   for (const a of analyses) {
     simple &&= a.isSimple;

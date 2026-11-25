@@ -45,17 +45,29 @@ export function hasRelativePath(segment: string): boolean {
  * growing unbounded in long sessions (evicting everything keeps the cache
  * O(1) with no LRU bookkeeping; the survivors are re-resolved lazily).
  */
-const realPathMemo = new Map<string, string>();
+const realPathMemo = new Map<string, { real: string; ts: number }>();
 const REAL_PATH_MEMO_MAX = 8192;
+const REAL_PATH_MEMO_TTL_MS = 250;
 
-function memoizeRealPath(key: string, real: string): void {
+function getMemoizedRealPath(key: string, now: number): string | undefined {
+  const entry = realPathMemo.get(key);
+  if (!entry) return undefined;
+  if (now - entry.ts > REAL_PATH_MEMO_TTL_MS) {
+    realPathMemo.delete(key);
+    return undefined;
+  }
+  return entry.real;
+}
+
+function memoizeRealPath(key: string, real: string, now = Date.now()): void {
   if (realPathMemo.size >= REAL_PATH_MEMO_MAX) realPathMemo.clear();
-  realPathMemo.set(key, real);
+  realPathMemo.set(key, { real, ts: now });
 }
 
 export function resolvePathReal(inputPath: string, cwd: string): string {
+  const now = Date.now();
   const resolved = path.resolve(cwd, inputPath);
-  const memoized = realPathMemo.get(resolved);
+  const memoized = getMemoizedRealPath(resolved, now);
   if (memoized !== undefined) return memoized;
 
   try {
@@ -71,7 +83,7 @@ export function resolvePathReal(inputPath: string, cwd: string): string {
     let p = path.dirname(resolved);
     let suffix = path.basename(resolved);
     while (true) {
-      const cachedParent = realPathMemo.get(p);
+      const cachedParent = getMemoizedRealPath(p, now);
       if (cachedParent !== undefined) {
         return suffix ? path.join(cachedParent, suffix) : cachedParent;
       }

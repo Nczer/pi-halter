@@ -142,7 +142,13 @@ export function decodeAnsiCEscapes(content: string): string {
       case "\\": case "'": case '"': case "?": out += next; i += 2; continue;
       case "c": {
         const c = content[i + 2];
-        if (c !== undefined) { out += String.fromCharCode(c.charCodeAt(0) & 0x1f); i += 3; continue; }
+        if (c !== undefined) {
+          const code = c.charCodeAt(0) & 0x1f;
+          if (code === 0) return out; // Bash truncates $'...' at NUL (\c@)
+          out += String.fromCharCode(code);
+          i += 3;
+          continue;
+        }
         out += "\\c"; i += 2; continue;
       }
       case "x": case "u": case "U": {
@@ -154,6 +160,7 @@ export function decodeAnsiCEscapes(content: string): string {
         }
         if (hex) {
           const cp = parseInt(hex, 16);
+          if (cp === 0) return out; // Bash truncates $'...' at NUL
           // > U+10FFFF is invalid — bash silently drops it; never let
           // String.fromCodePoint throw (would crash the permission gate).
           out += cp > 0x10ffff ? "\ufffd" : String.fromCodePoint(cp);
@@ -169,7 +176,9 @@ export function decodeAnsiCEscapes(content: string): string {
           while (j < content.length && oct.length < 3 && content[j] >= "0" && content[j] <= "7") {
             oct += content[j]; j++;
           }
-          out += String.fromCharCode(parseInt(oct, 8));
+          const code = parseInt(oct, 8) & 0xff;
+          if (code === 0) return out; // Bash truncates $'...' at NUL
+          out += String.fromCharCode(code);
           i = j;
           continue;
         }

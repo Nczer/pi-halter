@@ -41,7 +41,8 @@ describe("decodeAnsiCEscapes", () => {
 
   it("decodes octal escapes (max 3 digits)", () => {
     expect(decodeAnsiCEscapes("\\057")).toBe("/");
-    expect(decodeAnsiCEscapes("\\0")).toBe("\0");
+    // bash truncates at NUL: x=$'a\0b' has length 1 — so does the decoder.
+    expect(decodeAnsiCEscapes("\\0")).toBe("");
   });
 
   it("decodes unicode escapes", () => {

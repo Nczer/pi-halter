@@ -181,8 +181,29 @@ export function stripHeredocBodies(cmd: string): string {
     }
     return !inSingle && !inDouble && !escaped;
   };
+  /** Advance multi-line quote state across a physical line (ignoring # comments outside quotes). */
+  const advanceQuotes = (line: string, inSingle: boolean, inDouble: boolean) => {
+    let escaped = false;
+    let prev = "\n";
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (escaped) { escaped = false; prev = c; continue; }
+      if (inSingle) { if (c === "'") { inSingle = false; prev = c; } continue; }
+      if (inDouble) {
+        if (c === "\\") { escaped = true; continue; }
+        if (c === '"') { inDouble = false; prev = c; }
+        continue;
+      }
+      if (c === "\\") { escaped = true; continue; }
+      if (c === "'") { inSingle = true; prev = c; continue; }
+      if (c === '"') { inDouble = true; prev = c; continue; }
+      if (c === "#" && /[ \t\n;|&(]/.test(prev)) break;
+      prev = c;
+    }
+    return { inSingle, inDouble };
+  };
   /** Return the heredoc delimiter if this line unambiguously starts one, else null. */
-  const findHeredocStart = (line: string): string | null => {
+  const findHeredocStart = (line: string): { delim: string; stripTabs: boolean } | null => {
     const m = line.match(HEREDOC_START_RE);
     if (!m) return null;
     const opIdx = line.lastIndexOf("<<");
@@ -190,28 +211,32 @@ export function stripHeredocBodies(cmd: string): string {
     // Glued forms (x<<EOF, =<<EOF) are literal words in bash, not redirects.
     if (opIdx > 0 && !/\s/.test(line[opIdx - 1])) return null;
     if (!isUnquotedAndUncommentedAt(line, opIdx)) return null;
-    return m[3];
+    return { delim: m[3], stripTabs: m[1] === "-" };
   };
   const lines = cmd.split("\n");
   const drop = new Set<number>();
-  const pending: string[] = [];
+  const pending: { delim: string; stripTabs: boolean }[] = [];
   const bodyStart = new Map<string, number>();
+  let inSingle = false;
+  let inDouble = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (pending.length > 0) {
       const first = pending[0];
-      if (line.trim() === first) {
+      const candidate = first.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === first.delim) {
         pending.shift();
-        const start = bodyStart.get(first) ?? i;
-        bodyStart.delete(first);
+        const start = bodyStart.get(first.delim) ?? i;
+        bodyStart.delete(first.delim);
         for (let j = start; j < i; j++) drop.add(j);
       }
       continue;
     }
-    const delim = findHeredocStart(line);
-    if (delim) {
-      if (!pending.includes(delim)) bodyStart.set(delim, i + 1);
-      pending.push(delim);
+    const startMatch = !inSingle && !inDouble ? findHeredocStart(line) : null;
+    ({ inSingle, inDouble } = advanceQuotes(line, inSingle, inDouble));
+    if (startMatch && !inSingle && !inDouble) {
+      if (!pending.some((p) => p.delim === startMatch.delim)) bodyStart.set(startMatch.delim, i + 1);
+      pending.push(startMatch);
     }
   }
   if (drop.size === 0) return cmd;
