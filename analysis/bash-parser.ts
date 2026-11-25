@@ -1926,11 +1926,59 @@ function patternRegionOpen(idxs: Set<number> | null, ai: number): boolean {
 }
 
 /**
+ * curl flags whose VALUE is request metadata, not a filesystem path: headers,
+ * identity, method, timeouts, retry policy. Their values minted locations that
+ * exist nowhere — `curl -H "Authorization: Bearer $K"` stopped with
+ * `runtime location unresolvable (Authorization: Bearer $K)`, a place no judge
+ * report can ever answer (7 rows in the 2026-11-25 decisions replay; the real
+ * reason, the URL and any `-o` write, was hidden behind it).
+ */
+const CURL_METADATA_VALUE_FLAGS = new Set([
+  "-H", "--header",
+  "-A", "--user-agent",
+  "-e", "--referer",
+  "-X", "--request",
+  "-m", "--max-time",
+  "--connect-timeout",
+  "-u", "--user",
+  "--resolve",
+  "--retry", "--retry-delay", "--retry-max-time",
+]);
+
+/**
+ * curl argument indices that carry request metadata rather than a file operand
+ * (`-H VALUE`, `--header=VALUE`). A value starting with `@` — curl's own
+ * "read this file" marker — is never skipped, so a metadata flag can never
+ * claim a data position for a file operand; an unrecognised flag shape stays in
+ * the operand set like any other unknown (fail closed). Note the `@` case
+ * changes nothing observable today: `@/etc/passwd` is not a path candidate, so
+ * curl's `@file` reads (`-H @f`, `-d @f`, `-F name=@f`) stay invisible to the
+ * path model on both sides of this rule — a pre-existing gap, not one here.
+ */
+function curlMetadataArgIndices(args: string[]): Set<number> {
+  const idxs = new Set<number>();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") break;
+    if (CURL_METADATA_VALUE_FLAGS.has(a)) {
+      if (i + 1 < args.length && !args[i + 1].startsWith("@")) idxs.add(i + 1);
+      i++;
+      continue;
+    }
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+    if (eq > 0 && CURL_METADATA_VALUE_FLAGS.has(a.slice(0, eq)) && !a.slice(eq + 1).startsWith("@")) {
+      idxs.add(i);
+    }
+  }
+  return idxs;
+}
+
+/**
  * Indices of arguments to `cmdName` that sit in a DATA / PATTERN / SCRIPT
  * position rather than a file-operand position (sed scripts, grep/rg patterns
- * and data-flag values, awk programs and `-v`/`var=val` data, shuf ranges,
- * inline interpreter code). Shared by parseCommand and cwd-tracking so the
- * two never disagree on which arguments are files.
+ * and data-flag values, awk programs and `-v`/`var=val` data, shuf ranges, curl
+ * request metadata, inline interpreter code). Shared by parseCommand and
+ * cwd-tracking so the two never disagree on which arguments are files.
  */
 export function nonFileArgIndices(cmdName: string, args: string[]): Set<number> {
   const skip = new Set<number>();
@@ -1941,6 +1989,7 @@ export function nonFileArgIndices(cmdName: string, args: string[]): Set<number> 
   const awkPrograms = cmdName === "awk" ? awkProgramArgIndices(args) : null;
   const awkData = cmdName === "awk" ? awkDataArgIndices(args) : null;
   const shufData = cmdName === "shuf" ? shufDataArgIndices(args) : null;
+  const curlMeta = cmdName === "curl" ? curlMetadataArgIndices(args) : null;
   const inlinePrograms = inlineCodeArgIndices(cmdName, args);
 
   for (let ai = 0; ai < args.length; ai++) {
@@ -1956,7 +2005,8 @@ export function nonFileArgIndices(cmdName: string, args: string[]): Set<number> 
       (cmdName === "awk" && !isSedFileFlag && (awkPrograms !== null && awkPrograms.has(ai) || isAwkScriptArg(arg, patternRegionOpen(awkPrograms, ai)))) ||
       (grepPatterns !== null && grepPatterns.has(ai)) ||
       (cmdName === "awk" && awkData !== null && awkData.has(ai)) ||
-      (cmdName === "shuf" && shufData !== null && shufData.has(ai))
+      (cmdName === "shuf" && shufData !== null && shufData.has(ai)) ||
+      (curlMeta !== null && curlMeta.has(ai))
     ) {
       skip.add(ai);
     }

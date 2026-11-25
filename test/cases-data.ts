@@ -254,6 +254,7 @@ export const cases: TestCase[] = [
   { cmd: "systemctl disable nginx", simple: false, unsafe: true, decision: "prompt", desc: "systemctl disable" },
   // Network / remote
   { cmd: "curl https://example.com", simple: false, unsafe: true, decision: "prompt", desc: "curl" },
+  { cmd: 'curl -H "Authorization: Bearer $TOKEN" https://api.x/y', simple: false, unsafe: true, decision: "prompt", desc: "curl -H value is request metadata, not a location — no <unresolved-var> minted as a location (2026-11-25 log); the egress still prompts" },
   { cmd: "wget https://example.com/file", simple: false, unsafe: true, decision: "prompt", desc: "wget" },
   { cmd: "ssh user@host", simple: false, unsafe: true, decision: "prompt", desc: "ssh" },
   { cmd: "scp file.txt user@host:", simple: false, unsafe: true, decision: "prompt", desc: "scp" },
