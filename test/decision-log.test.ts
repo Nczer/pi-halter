@@ -643,14 +643,19 @@ describe("judge ledger (logJudge, on by default, D17)", () => {
     logJudgeInfra(bashPd, "dspa", 2, "call-failed", "llama-cpp/qwen");
     logJudgeInfra(bashPd, "dspat", 1, "model-unresolved");
     logJudgeInfra(bashPd, "manual", 1, "no-tool-call", "llama-cpp/qwen", "no-tool-call");
+    logJudgeInfra(bashPd, "dspa", 2, "context-window", "llama-cpp/qwen",
+      "context-window: 400: request exceeds the context window", 195762);
     const entries = judgeLines();
-    expect(entries.map((e) => e.error)).toEqual(["call-failed", "model-unresolved", "no-tool-call"]);
+    expect(entries.map((e) => e.error)).toEqual(["call-failed", "model-unresolved", "no-tool-call", "context-window"]);
     expect(entries[0]).toMatchObject({ kind: "infra", mode: "dspa", cwd: "/Users/u/project", stage: 2, cmd: "rm -rf /tmp/x" });
     expect(entries[1].model).toBeUndefined();
     // The message rides along (detail) — a class alone says which rule fired,
     // detail says why.
     expect(entries[2].detail).toBe("no-tool-call");
     expect(entries[0].detail).toBeUndefined();
+    // A size refusal is only actionable with the size on the line — which
+    // payload to bound, not just that one overflowed.
+    expect(entries[3].packetChars).toBe(195762);
   });
 
   it("paths: logs the floor mismatches (D13) — the no-analysis no-op is pinned by the D13 suite", () => {

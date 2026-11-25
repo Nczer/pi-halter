@@ -594,6 +594,12 @@ export interface JudgeLogEntry {
   // `stop=…/length` is a budget, `/stop` with prose is a prompt or
   // engine-parse problem, and they must not share one tally.
   detail?: string;
+  // kind: "infra" — chars of the packet that went out (packet + session
+  // context). Absent when no request was made (a cache hit, or a failure
+  // before the packet was built). It is what makes a `context-window` line
+  // actionable — which payload to bound, not just that one overflowed — and
+  // keeps a size claim in the ledger checkable instead of reconstructed.
+  packetChars?: number;
   // kind: "paths" — both sides of the floor↔judge disagreement: the floor's
   // own path set (sentinels included), the report as sanitized, and the
   // mismatch split by cause — floorMisses (judge-reported paths the floor
@@ -751,6 +757,7 @@ export function logJudgeInfra(
   error: NonNullable<JudgeLogEntry["error"]>,
   model?: string,
   detail?: string,
+  packetChars?: number,
 ): void {
   logJudge({
     kind: "infra",
@@ -761,6 +768,7 @@ export function logJudgeInfra(
     cmd: judgeCmdOf(pd),
     model,
     detail,
+    packetChars,
   });
 }
 

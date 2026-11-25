@@ -14,7 +14,7 @@ import { describe, expect, it, beforeAll, afterAll, beforeEach } from "vitest";
 import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {buildJudgmentPacket, JudgmentInput} from "../judge/packet";
-import {judge, readJudgeSettings, writeJudgeSettings, resolveJudgeModel, resolveJudgeAuth, resetJudgeCache, DEFAULT_JUDGE_SETTINGS, JUDGE_SYSTEM_PROMPT, JUDGE_STAGE2_SYSTEM_PROMPT, JudgeOptions, JudgeStreamFn, ModelRegistryLike} from "../judge/judge";
+import {judge, judgePayloadBudgetBytes, readJudgeSettings, writeJudgeSettings, resolveJudgeModel, resolveJudgeAuth, resetJudgeCache, DEFAULT_JUDGE_SETTINGS, JUDGE_SYSTEM_PROMPT, JUDGE_STAGE2_SYSTEM_PROMPT, JudgeOptions, JudgeStreamFn, ModelRegistryLike} from "../judge/judge";
 import { buildJudgmentInput } from "../judge/verdict";
 import { analyzeCommand } from "../analysis/command-analysis";
 import { createStore } from "../gate/store";
@@ -1357,5 +1357,114 @@ describe("D13 — stage-2 path report", () => {
     );
     expect(r2.writes).toBeUndefined();
     expect(r2.approve).toBe("approve");
+  });
+});
+
+// ── Payload budget & the model's window ──
+// The 2026-11-25 judge ledger: six rows of
+//   cp ~/.pi/agent/extensions/halter/.log/decisions.jsonl /mnt/Ndr/ab/frozen.jsonl
+// — a 536,118-byte file read WHOLE into the packet (D26) — answered by the
+// provider with 400 "request exceeds the context window: prompt (195762 tokens)
+// leaves no room to answer in the context (156000)", each retried once, no
+// verdict, and the operator watching "call-failed 0.1s" on the prompt.
+
+describe("judge payload budget (2026-11-25 context-window rows)", () => {
+  const OVERFLOW_400
+    = '400: {"type":"invalid_request_error","message":"request exceeds the context window: prompt (195762 tokens)'
+      + ' leaves no room to answer in the context (156000); requests are never truncated"}';
+
+  const movedFile = (source: string, dest: string, content: string) => ({
+    source,
+    dest,
+    bytes: content.length,
+    content,
+    note: null,
+    overwrites: false,
+  });
+
+  it("sizes the budget from the model's own window", () => {
+    expect(judgePayloadBudgetBytes(156000)).toBe(117000); // 156k tokens × 3 B/token × ¼
+    // A model that reports no window gets the small-slot assumption, not a
+    // boundless packet.
+    expect(judgePayloadBudgetBytes(0)).toBe(24_000); // the 32k-slot fallback: 32000 × 3 × ¼
+    expect(judgePayloadBudgetBytes(undefined)).toBe(24_000);
+  });
+
+  it("a payload over the budget is named with the reason, never sent", () => {
+    const big = "L".repeat(40_000);
+    const moved = { files: [movedFile("/in.log", "/out.log", big)], omitted: 0 };
+    // With no budget the rule is unchanged: the payload rides in FULL (D11).
+    expect(buildJudgmentPacket({ ...baseInput, moved })).toContain(big);
+    const p = buildJudgmentPacket({ ...baseInput, moved }, { payloadBytes: 24_576 });
+    expect(p).not.toContain(big);
+    expect(p).toContain("payload budget");
+    // Named, with its size: "not shown" is a fact the judge can weigh.
+    expect(p).toContain("/in.log");
+    expect(p).toContain("39.1 KB");
+  });
+
+  it("the budget is one packet's worth, not one file's", () => {
+    const fits = "A".repeat(20_000);
+    const second = "B".repeat(10_000);
+    const moved = {
+      files: [movedFile("/a.log", "/oa.log", fits), movedFile("/b.log", "/ob.log", second)],
+      omitted: 0,
+    };
+    const p = buildJudgmentPacket({ ...baseInput, moved }, { payloadBytes: 24_576 });
+    expect(p).toContain(fits);
+    expect(p).not.toContain(second);
+    // The second file still appears in the digest, named as withheld.
+    expect(p).toContain("- /b.log → /ob.log (9.8 KB — above this model's 24.0 KB payload budget");
+  });
+
+  it("a provider size refusal is `context-window`, and buys no retry", async () => {
+    const calls: CapturedCall[] = [];
+    const r = await judge(baseInput, {
+      ...baseOpts,
+      uncached: true,
+      stream: fixedStream(() => assistantMsg([], "error", OVERFLOW_400), calls),
+    });
+    expect(r.approve).toBe("defer");
+    expect(r.failReason).toBe("context-window");
+    expect(r.reason).toContain("context window");
+    expect(calls).toHaveLength(1);
+    expect(r.attempts).toBeUndefined();
+  });
+
+  it("a verdict made on silently truncated input is the same class, not a verdict", async () => {
+    // The quiet kind: the provider cut the input to fit the window and still
+    // answered. The reply below is a complete, valid verdict — made on a
+    // packet the model never saw in full, which is exactly the approval the
+    // judge must not give.
+    const calls: CapturedCall[] = [];
+    const r = await judge(baseInput, {
+      ...baseOpts,
+      uncached: true,
+      stream: fixedStream(
+        () =>
+          assistantMsg(
+            [{ type: "toolCall", id: "1", name: "report_verdict", arguments: VERDICT }],
+            "stop",
+            undefined,
+            { usage: { input: 40_000, output: 20, cacheRead: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+          ),
+        calls,
+      ),
+    });
+    expect(r.failReason).toBe("context-window");
+    expect(r.approve).toBe("defer");
+  });
+
+  it("the logged size is the packet that went out, session context included", async () => {
+    const calls: CapturedCall[] = [];
+    const r = await judge(baseInput, {
+      ...baseOpts,
+      uncached: true,
+      extraPacket: "## Session context\n…",
+      stream: fixedStream(() => toolCallReply(VERDICT), calls),
+    });
+    const sent = calls[0].context.messages[0] as unknown as { content: string };
+    expect(r.packetChars).toBe(sent.content.length);
+    expect(r.packetChars!).toBeGreaterThan(0);
   });
 });

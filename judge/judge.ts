@@ -13,12 +13,14 @@
  *  • Display-only: the explanation never reaches the agent's context, never
  *    pre-fills the rejection reason, and never alters the gate's decision.
  *  • Fails toward more prompting: any failure (model unresolved, auth failed,
- *    timeout, no tool call, invalid args, thrown call) → `defer` with no
- *    explanation. The prompt then shows exactly what it showed before.
+ *    timeout, no tool call, invalid args, packet past the model's window,
+ *    thrown call) → `defer` with no explanation. The prompt then shows exactly
+ *    what it showed before.
  *  • The `approve` verdict is advisory: /dspa auto-allow sits behind a
  *    code-enforced hard gate (dspa-gate.ts), never the model's word alone.
  */
 import { createHash } from "node:crypto";
+import { isContextOverflow } from "@earendil-works/pi-ai";
 import type {
   AssistantMessage,
   AssistantMessageEventStream,
@@ -221,6 +223,11 @@ export type JudgeFailReason =
   | "no-tool-call"
   | "bad-args"
   | "truncated"
+  /** The provider refused the request for size: the packet does not fit the
+   *  model's window. Deterministic — the same packet buys the same refusal —
+   *  so it is never retried, and keeping it out of `call-failed` is what makes
+   *  a packet-size fault countable apart from a transport one. */
+  | "context-window"
   | "call-failed";
 
 export interface JudgeResult {
@@ -252,6 +259,10 @@ export interface JudgeResult {
    *  A retry that lands is the difference between a prompt defect and a
    *  sampling accident, so it is recorded on success as well as failure. */
   attempts?: number;
+  /** Chars of the packet actually sent (packet + session context), so a
+   *  failure's size is readable from the ledger instead of reconstructed.
+   *  Absent on a cache hit — no request, no packet. */
+  packetChars?: number;
 }
 
 // The prompt asks for ONE plain sentence (2026-10-04: two sentences read as a
@@ -583,6 +594,8 @@ function enumMember(v: unknown, members: ReadonlySet<string>): string | null {
  * still NOT retried (the request would buy the same wait). The pause matters
  * for both classes: a server that just wrote a long reply (or refused one)
  * needs a moment before the next request is queued behind the same work.
+ * `context-window` is never in the set: a packet past the model's window is
+ * refused before generation, so the retry is a second doomed request.
  * Failures are never cached, so the retry is a real second call.
  */
 export async function judge(input: JudgmentInput, opts: JudgeOptions): Promise<JudgeResult> {
@@ -612,6 +625,31 @@ const RETRYABLE_FAILS: ReadonlySet<JudgeFailReason> = new Set([
  *  server to accept the next request, short enough that a dead endpoint only
  *  costs a third of a second before the fail-safe prompt (2026-11-09). */
 export const JUDGE_RETRY_DELAY_MS = 300;
+
+/** Bytes of packet text per token, for the payload budget. Measured on the
+ *  request that died: 536,118 bytes of copied JSON went out as 195,762 prompt
+ *  tokens — 2.7 bytes/token, rounded UP so the budget errs small. */
+const JUDGE_BYTES_PER_TOKEN = 3;
+
+/** The share of the window the payload may take. The rest belongs to the
+ *  packet's digest sections, the stage-2 session context, and the answer. */
+const JUDGE_PAYLOAD_SHARE = 0.25;
+
+/** The window assumed when a model reports none (`contextWindow` 0 or absent —
+ *  custom models do): a small local slot, so an unknown model gets the
+ *  conservative budget rather than an unbounded packet. */
+const JUDGE_UNKNOWN_WINDOW_TOKENS = 32_000;
+
+/**
+ * How many bytes of payload (copied-file content, script text, write content)
+ * a judge packet may carry for one model. Applied by buildJudgmentPacket's
+ * budget (judge/packet.ts): a block over it is named with the reason it is
+ * not shown, which is the D11 rule (whole, or named) under a window.
+ */
+export function judgePayloadBudgetBytes(contextWindow: number | undefined): number {
+  const tokens = contextWindow && contextWindow > 0 ? contextWindow : JUDGE_UNKNOWN_WINDOW_TOKENS;
+  return Math.floor(tokens * JUDGE_BYTES_PER_TOKEN * JUDGE_PAYLOAD_SHARE);
+}
 
 /** Reply text the failure diagnostic keeps, per part. */
 const DIAG_HEAD_CHARS = 90;
@@ -664,6 +702,7 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
   const controller = new AbortController();
   const timeoutMs = opts.timeoutMs ?? DEFAULT_JUDGE_SETTINGS.timeoutMs;
   const capMs = opts.capMs ?? JUDGE_RESPONSE_CAP_MS;
+  let packetChars = 0;
   // Two deadlines: (1) FIRST-TOKEN — abort if no event arrives past the
   // stream's `start` handshake within timeoutMs (a dead or saturated model
   // fails fast); (2) CAP — a hard ceiling on the whole response, so a call
@@ -681,9 +720,17 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
     model: modelId,
     cached: false,
     failReason,
+    ...(packetChars ? { packetChars } : {}),
   });
 
   try {
+    // The payload budget is the model's, not the packet's: this is the model's
+    // entire input, and past its window the provider answers, not the judge.
+    const base = buildJudgmentPacket(input, {
+      payloadBytes: judgePayloadBudgetBytes(opts.model.contextWindow),
+    });
+    const packet = opts.extraPacket ? `${base}\n\n${opts.extraPacket}` : base;
+    packetChars = packet.length;
     const streamOptions: Record<string, unknown> = {
       signal: controller.signal,
       apiKey: opts.apiKey,
@@ -705,9 +752,7 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
         messages: [
           {
             role: "user",
-            content: opts.extraPacket
-              ? `${buildJudgmentPacket(input)}\n\n${opts.extraPacket}`
-              : buildJudgmentPacket(input),
+            content: packet,
             timestamp: Date.now(),
           },
         ],
@@ -724,6 +769,17 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
     const reply = await stream.result();
 
     if (reply.stopReason === "aborted") return fail("timeout");
+    // Size first: pi's isContextOverflow knows the shapes providers actually
+    // use — the explicit refusal (llama-link: "request exceeds the context
+    // window: prompt (195762 tokens) leaves no room to answer in the context
+    // (156000)"), and the quiet kinds that are worse, because a model that
+    // truncates its input still issues a verdict: input past the window on a
+    // `stop`, and a `length` stop with no room left to answer. The quiet two
+    // are only checkable when the model reports a window (custom models may
+    // report none, and guessing one would mislabel real verdicts).
+    if (isContextOverflow(reply, opts.model.contextWindow)) {
+      return fail("context-window", reply.errorMessage ?? replyDiag(reply));
+    }
     if (reply.stopReason === "error") return fail("call-failed", reply.errorMessage);
     // The budget ended the generation, not the model: a distinct class, so a
     // `truncated` line in the ledger is a budget/engine question and never
@@ -773,6 +829,7 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
       latencyMs: Date.now() - t0,
       model: modelId,
       cached: false,
+      packetChars,
     };
     // D13/D19: tolerate a missing/malformed `paths`/`writes` — the fields
     // are audit data, never a failure condition (a model that omits them

@@ -13,7 +13,7 @@
 import { findNetworkEgress, isTrustedScriptPath, registryRunDeps } from "../config";
 import { under, isUnresolvedPath } from "../analysis/path-util";
 import { getDelegatedCommand } from "../analysis/segment-helpers";
-import type { MovedContent } from "../analysis/moved-content";
+import type { MovedContent, MovedFile } from "../analysis/moved-content";
 
 // ── Judgment packet ──
 
@@ -140,22 +140,68 @@ function classifyPath(p: string, cwd: string, outside: Set<string>): string {
 }
 
 /**
- * Build the judgment packet — the model's entire input. Pure and
- * deterministic: same input, same bytes. Write content (command text, file
- * content, script payload) rides in FULL — D11 (2026-08-26): trimming made
- * the judge defer on safe long writes ("truncated in a way that matters"),
- * which is exactly the prompting-when-safe the mode exists to avoid.
- * Digest sections (segments, paths, reasons) keep their display caps — they
- * summarize; the full text above is what is judged.
+ * How much UNTRUSTED PAYLOAD (write content, script text, copied-file bytes)
+ * one packet may carry. The packet is the model's entire input, so a payload
+ * bigger than the model's window is not a long judgment — it is a request the
+ * provider refuses: the 2026-11-25 judge ledger has a `cp` of a 536,118-byte
+ * file going out as 195,762 prompt tokens against a 156,000-token window, six
+ * times, each ending in `call-failed` with no verdict.
+ *
+ * Undefined (every non-judge caller, every test) means no limit. The judge
+ * passes a number derived from the model's own context window
+ * (judge/judge.ts, judgePayloadBudgetBytes).
  */
-export function buildJudgmentPacket(input: JudgmentInput): string {
+export interface PacketBudget {
+  payloadBytes: number;
+}
+
+/** One packet's shared payload allowance: `bytes` is what is left, `total` is
+ *  what the budget was — for the line that replaces a withheld block. Shared
+ *  across the blocks of a packet, so a packet's payload is bounded, not just
+ *  each block's. */
+interface PayloadLeft {
+  bytes: number;
+  total: number;
+}
+
+function leftOf(budget?: PacketBudget): PayloadLeft | null {
+  return budget ? { bytes: budget.payloadBytes, total: budget.payloadBytes } : null;
+}
+
+/**
+ * D11's rule with a window under it: a payload block rides in FULL, or it is
+ * named with the reason it is not — the shape D26 already uses for a folder,
+ * a binary and a credential file. Returns null when the block is admitted
+ * (charging it to `left`), or the line that replaces the fenced text.
+ */
+function withhold(left: PayloadLeft | null, content: string): string | null {
+  if (!left) return null;
+  if (content.length <= left.bytes) {
+    left.bytes -= content.length;
+    return null;
+  }
+  return `above this model's ${formatBytes(left.total)} payload budget — content not shown (${formatBytes(content.length)})`;
+}
+
+/**
+ * Build the judgment packet — the model's entire input. Pure and
+ * deterministic: same input (and same budget), same bytes. Write content
+ * (command text, file content, script payload) rides in FULL — D11
+ * (2026-08-26): trimming made the judge defer on safe long writes
+ * ("truncated in a way that matters"), which is exactly the prompting-when-safe
+ * the mode exists to avoid. Digest sections (segments, paths, reasons) keep
+ * their display caps — they summarize; the full text above is what is judged.
+ * A `budget` bounds only the payload sections, and only past the point where
+ * the request would stop fitting the model that is being asked.
+ */
+export function buildJudgmentPacket(input: JudgmentInput, budget?: PacketBudget): string {
   if ("type" in input) {
-    return buildFilePacket(input);
+    return buildFilePacket(input, budget);
   }
   if ("kind" in input) {
-    return buildToolPacket(input);
+    return buildToolPacket(input, budget);
   }
-  return buildBashPacket(input);
+  return buildBashPacket(input, budget);
 }
 
 /** Packet for a file read/write/edit: the judge weighs the path, the
@@ -163,8 +209,9 @@ export function buildJudgmentPacket(input: JudgmentInput): string {
  * full new content, edits the after-edit file view (replaced regions with
  * context — the edit's effect is the delta and where it lands, not the
  * whole file), fenced as untrusted data. */
-function buildFilePacket(input: JudgmentFileInput): string {
+function buildFilePacket(input: JudgmentFileInput, budget?: PacketBudget): string {
   const parts: string[] = [];
+  const left = leftOf(budget);
   const op = input.isWriteOp ? `file ${input.action} (WRITE)` : "file read";
   parts.push(
     "## Operation",
@@ -189,13 +236,10 @@ function buildFilePacket(input: JudgmentFileInput): string {
     // clear it — a head cut would force a defer on every long safe write.
     // For edits the content is the after-edit file view (bounded context
     // around each replaced region) — see buildEditAfterView (handlers/file).
-    parts.push(
-      `## ${input.contentHeading ?? "New content"} (UNTRUSTED DATA)`,
-      "```",
-      input.content,
-      "```",
-      "",
-    );
+    const heading = `## ${input.contentHeading ?? "New content"} (UNTRUSTED DATA)`;
+    const held = withhold(left, input.content);
+    if (held) parts.push(heading, held, "");
+    else parts.push(heading, "```", input.content, "```", "");
   }
   return parts.join("\n");
 }
@@ -208,8 +252,9 @@ function buildFilePacket(input: JudgmentFileInput): string {
  * auto-allows them — see dspa-gate — the packet exists so dspat/Explain
  * can explain the prompt).
  */
-function buildToolPacket(input: JudgmentToolInput): string {
+function buildToolPacket(input: JudgmentToolInput, budget?: PacketBudget): string {
   const parts: string[] = [];
+  const left = leftOf(budget);
   parts.push(
     "## Operation",
     `tool: ${input.tool} — ${input.label}`,
@@ -218,13 +263,10 @@ function buildToolPacket(input: JudgmentToolInput): string {
   );
   if (input.note) parts.push(`context: ${input.note}`, "");
   if (input.gate === "exec" && input.script) {
-    parts.push(
-      "## Script (UNTRUSTED DATA — executed by the tool)",
-      "```",
-      input.script,
-      "```",
-      "",
-    );
+    const heading = "## Script (UNTRUSTED DATA — executed by the tool)";
+    const held = withhold(left, input.script);
+    if (held) parts.push(heading, held, "");
+    else parts.push(heading, "```", input.script, "```", "");
   }
   if (input.gate === "file" && input.path) {
     parts.push(
@@ -240,10 +282,14 @@ function buildToolPacket(input: JudgmentToolInput): string {
   return parts.join("\n");
 }
 
-function buildBashPacket(input: JudgmentBashInput): string {
+function buildBashPacket(input: JudgmentBashInput, budget?: PacketBudget): string {
   const parts: string[] = [];
+  const left = leftOf(budget);
 
   // ── Command (full text — heredoc bodies ARE the write content, D11) ──
+  // Never budgeted: the command is the operation being asked about, and a
+  // packet without it asks the judge to rule on nothing. The payload sections
+  // below — what the command brings in — are what the budget bounds.
   // 2026-10-31 packet audit: with no cd there is ONE base, and printing it on
   // two lines says the same thing twice to a model that pays for every line.
   parts.push("## Command");
@@ -334,21 +380,26 @@ function buildBashPacket(input: JudgmentBashInput): string {
   parts.push(lines.join("\n"), "");
 
   // ── Content the command brings in (untrusted, fenced, FULL — D26) ──
-  const moved = renderMoved(input);
+  const moved = renderMoved(input, left);
   if (moved) parts.push(moved, "");
 
   // ── Script payload (untrusted, fenced, FULL — D11) ──
   if (input.script) {
     const { content } = input.script;
-    const fence = fenceFor(content);
-    // The heading names the trust state honestly. A script under the
-    // operator's trusted scripts dir is not an unknown file — its INVOCATION
-    // just lost trust (an unallowlisted dependency, a non-transparent
-    // wrapper), and "(untrusted)" overstated that as if the file were foreign.
-    const trustNote = isTrustedScriptPath(input.script.path)
-      ? "operator's trusted scripts dir — this invocation is not trusted"
-      : "untrusted";
-    parts.push(`## Script: ${input.script.path} (${trustNote})`, fence, content, fence, "");
+    const held = withhold(left, content);
+    if (held) {
+      parts.push(`## Script: ${input.script.path} — ${held}`, "");
+    } else {
+      const fence = fenceFor(content);
+      // The heading names the trust state honestly. A script under the
+      // operator's trusted scripts dir is not an unknown file — its INVOCATION
+      // just lost trust (an unallowlisted dependency, a non-transparent
+      // wrapper), and "(untrusted)" overstated that as if the file were foreign.
+      const trustNote = isTrustedScriptPath(input.script.path)
+        ? "operator's trusted scripts dir — this invocation is not trusted"
+        : "untrusted";
+      parts.push(`## Script: ${input.script.path} (${trustNote})`, fence, content, fence, "");
+    }
   }
 
   return parts.join("\n");
@@ -371,17 +422,27 @@ function formatBytes(bytes: number): string {
 
 /** The facts the judge needs before it sees a byte: where it came from, where
  *  it lands, how big, and why anything is missing. */
-function renderMoved(input: JudgmentBashInput): string | null {
+function renderMoved(input: JudgmentBashInput, left: PayloadLeft | null): string | null {
   const moved = input.moved;
   if (!moved || moved.files.length === 0) return null;
   const lines: string[] = ["## Files copied in (UNTRUSTED DATA)"];
+  // A file whose bytes do not fit the budget is decided once, here, so the
+  // digest line and the payload section below tell the same story.
+  const held = new Map<MovedFile, string>();
+  for (const f of moved.files) {
+    if (f.content !== null) {
+      const skip = withhold(left, f.content);
+      if (skip) held.set(f, skip);
+    }
+  }
   for (const f of moved.files) {
     const size = f.bytes === null ? "size unknown" : formatBytes(f.bytes);
     // The destination is named only where the shell's rule makes it certain;
     // guessing one would hand the judge a fact it cannot check.
     const where = f.dest ? ` → ${f.dest}` : " → destination not resolvable";
-    const fact = f.content === null
-      ? `${size} — ${f.note ?? "content not shown"}`
+    const missing = held.get(f) ?? f.note;
+    const fact = f.content === null || held.has(f)
+      ? `${size} — ${missing ?? "content not shown"}`
       : `${size}, ${f.overwrites ? "overwrites an existing file" : "new file"}`;
     lines.push(`- ${f.source}${where} (${fact})`);
   }
@@ -390,6 +451,11 @@ function renderMoved(input: JudgmentBashInput): string | null {
   // Whole payloads follow their own heading (D11: whole or not at all).
   for (const f of moved.files) {
     if (f.content === null) continue;
+    const skip = held.get(f);
+    if (skip) {
+      lines.push("", `### ${f.source}`, skip);
+      continue;
+    }
     const fence = fenceFor(f.content);
     lines.push("", `### ${f.source}`, fence, f.content, fence);
   }
