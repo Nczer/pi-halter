@@ -1,11 +1,29 @@
 import { PROMPT_WARNING_THRESHOLD, ABORT_REMEMBER_MS } from "../config";
 import { isPositionalRef, under, isUnresolvedPath } from "../analysis/path-util";
+import { resolvePathReal } from "../analysis/path-analysis";
+
+/** Canonicalize concrete absolute paths (e.g. macOS /etc → /private/etc) so
+ *  grants match realpath-resolved analysis paths. */
+function canonStorePath(p: string): string {
+  return p.startsWith("/") && !isUnresolvedPath(p) ? resolvePathReal(p, "/") : p;
+}
 
 /**
  * A grant made only of inline env assignments (`FOO=1`, `A=1 B=2`): it names
  * no program, so it can never prefix-cover one (see hasAllowedBashPrefix).
  */
 const ASSIGNMENT_ONLY_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+$/;
+
+/** Operator-trusted packages from settings-ext.json (`halter.trustedPackages`),
+ *  registered at activation — survive session reset, same contract as readDirs. */
+const configTrustedPackages = new Set<string>();
+
+export function registerConfigTrustedPackages(pkgs: unknown): void {
+  if (!Array.isArray(pkgs)) return;
+  for (const p of pkgs) {
+    if (typeof p === "string" && p.trim().length > 0) configTrustedPackages.add(p.trim());
+  }
+}
 
 // ── Allow rules ──
 
@@ -187,17 +205,29 @@ export function createStore(nowFn = Date.now): Store {
       }
       return false;
     },
-    hasAllowedReadPath(p) { return readPaths.has(p); },
-    hasAllowedWritePath(p) { return writePaths.has(p); },
+    hasAllowedReadPath(p) {
+      if (readPaths.has(p)) return true;
+      const cp = canonStorePath(p);
+      if (cp !== p && readPaths.has(cp)) return true;
+      for (const r of readPaths) if (canonStorePath(r) === cp) return true;
+      return false;
+    },
+    hasAllowedWritePath(p) {
+      if (writePaths.has(p)) return true;
+      const cp = canonStorePath(p);
+      if (cp !== p && writePaths.has(cp)) return true;
+      for (const w of writePaths) if (canonStorePath(w) === cp) return true;
+      return false;
+    },
     hasToolGrant(g) { return toolGrants.has(g); },
     getToolGrantModel(g) { return toolGrantModels.get(g) ?? null; },
     recordToolGrantModel(g, modelId) { toolGrantModels.set(g, modelId); },
-    hasTrustedPackage(pkg) { return trustedPackages.has(pkg); },
+    hasTrustedPackage(pkg) { return trustedPackages.has(pkg) || configTrustedPackages.has(pkg); },
     trustPackage(pkg) { trustedPackages.add(pkg); },
     addLearnedReadDirs(dirs) {
       const fresh: string[] = [];
       for (const d of dirs) {
-        if (!d || d === "/" || d.startsWith("<")) continue;
+        if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") continue;
         if (readDirs.has(d)) continue; // already granted (clicked) — not ours
         readDirs.add(d);
         learnedReadDirs.add(d);
@@ -208,7 +238,7 @@ export function createStore(nowFn = Date.now): Store {
     isLearnedReadDir(d) { return learnedReadDirs.has(d); },
     accreditDir(dir) {
       // No concrete dir, no accreditation (G4) — and never the whole disk.
-      if (!dir || dir === "/" || dir.startsWith("<")) return false;
+      if (!dir || dir === "/" || dir.startsWith("<") || canonStorePath(dir) === "/") return false;
       if (accreditedDirs.has(dir)) return false;
       accreditedDirs.add(dir);
       return true;
@@ -216,8 +246,9 @@ export function createStore(nowFn = Date.now): Store {
     isInsideAccreditedDir(resolved) {
       if (isUnresolvedPath(resolved)) return false;
       if (accreditedDirs.has(resolved)) return true;
+      const realResolved = canonStorePath(resolved);
       for (const d of accreditedDirs) {
-        if (under(resolved, d)) return true;
+        if (under(resolved, d) || under(realResolved, canonStorePath(d))) return true;
       }
       return false;
     },
@@ -246,10 +277,11 @@ export function createStore(nowFn = Date.now): Store {
       if (isUnresolvedPath(resolved)) return false;
       // Write dirs imply read, so "read" checks both sets.
       const sets = kind === "read" ? [readDirs, writeDirs] : [writeDirs];
+      const realResolved = canonStorePath(resolved);
       for (const set of sets) {
         if (set.has(resolved)) return true;
         for (const d of set) {
-          if (under(resolved, d)) return true;
+          if (under(resolved, d) || under(realResolved, canonStorePath(d))) return true;
         }
       }
       return false;

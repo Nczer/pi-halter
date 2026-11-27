@@ -11,11 +11,11 @@ import { isLedgerLogEnabled, setLedgerLogEnabled } from "./config/logging";
 import {readJudgeSettings, writeJudgeSettings, resetJudgeCache, THINKING_VALUES, JudgeSettings} from "./judge/judge";
 import {judgeStatus} from "./judge/verdict";
 import { resetPathResolverCache } from "./judge/path-resolver";
-import { store } from "./gate/store";
+import { store, registerConfigTrustedPackages } from "./gate/store";
 import { checkScriptBudget, resetScriptBudget } from "./gate/script-budget";
 import { withUILock } from "./ui-lock";
 import { registerAllowedReadDirs } from "./config";
-import { readConfigReadDirs } from "./halter-settings";
+import { readConfigReadDirs, readConfigTrustedPackages } from "./halter-settings";
 
 // ── Main extension ──
 
@@ -58,6 +58,7 @@ export default async function halterExtension(pi: ExtensionAPI) {
   // job — config/path-rules.ts — and it dedups, so a /reload re-registering
   // the same dirs is a no-op.
   registerAllowedReadDirs(readConfigReadDirs());
+  registerConfigTrustedPackages(readConfigTrustedPackages());
 
   // Mode→UI edge (modes/status-bus.ts): the mode modules emit
   // notifyStatus on state changes; the unified status (widget.ts) is the
@@ -211,11 +212,12 @@ export default async function halterExtension(pi: ExtensionAPI) {
         }
         case "timeout": {
           const ms = Number(value);
-          if (!Number.isFinite(ms) || ms <= 0) {
-            ctx.ui.notify("Judge: timeout must be a positive number of ms", "warning");
+          const rounded = Math.round(ms);
+          if (!Number.isFinite(ms) || rounded < 1) {
+            ctx.ui.notify("Judge: timeout must be a positive number of ms (>= 1)", "warning");
             return;
           }
-          writeJudgeSettings({ timeoutMs: Math.round(ms) });
+          writeJudgeSettings({ timeoutMs: rounded });
           show();
           return;
         }

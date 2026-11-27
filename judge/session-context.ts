@@ -196,6 +196,11 @@ export function buildSessionContext(ctx: ExtensionContext, store: Store): string
       grantLines.push(`credential dir (accredited, read-only): ${d}`);
     }
     for (const d of store.listAllowedWriteDirs()) grantLines.push(`write dir: ${d}`);
+    for (const d of store.listAllowedReadDirs()) {
+      if (!store.isInsideAllowedDir(d, "write")) grantLines.push(`read dir: ${d}`);
+    }
+    const pkgs = [...store.listTrustedPackages()];
+    if (pkgs.length > 0) grantLines.push(`trusted packages: ${pkgs.join(", ")}`);
     for (const { sig, cwd } of store.listAllowedBashCwds()) {
       grantLines.push(`bash (cwd ${cwd}): ${sig}`);
     }
