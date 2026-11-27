@@ -2302,7 +2302,16 @@ export async function parseCommand(
     const hops: PathHop[] = [];
     const hopSeen = new Set<string>();
     const recordHop = (written: string, resolved: string): void => {
-      if (written === resolved || isCwdRelativeWord(written)) return;
+      if (isCwdRelativeWord(written)) return;
+      // A hop means "the word you wrote is not where it lands". HOME expansion
+      // is not a hop: `~/.ssh` and `/home/u/.ssh` are one location, and the
+      // renderer prints both sides display-shortened, so the pair came out
+      // `~/.ssh → ~/.ssh` — a line that says nothing, next to the outside-cwd
+      // line that says the same thing absolutely. A glob operand arrived the
+      // same way (`~/.ssh/* → ~/.ssh/*`), where the `*` names no place at all.
+      // The test is on the written token's expanded TEXT, never its realpath:
+      // `/tmp/link` → `/var/real` IS the signal this line exists to show.
+      if (written === resolved || expandHomeToken(expandTilde(written)) === resolved) return;
       const key = written + "\u0000" + resolved;
       if (!hopSeen.has(key)) { hopSeen.add(key); hops.push({ written, resolved }); }
     };

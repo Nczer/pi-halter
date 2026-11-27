@@ -731,6 +731,28 @@ describe("parseCommand: symlink hops (prompt display)", () => {
     expect(r.hops).toEqual([]);
   });
 
+  // The live 2026-11-27 case: `ls -d ~/.ssh ~/.ssh/*` rendered TWO hop rows
+  // (`· symlink: ~/.ssh → ~/.ssh`) for what was only HOME expansion — the guard
+  // compared the raw word to the resolved path, and the renderer prints both
+  // sides display-shortened, so the pair collapsed to one string. The pi agent
+  // dir is the stable fixture: it exists wherever halter runs.
+  it("no hop for a ~ expansion — the word and its target are one location", async () => {
+    const r = await parseCommand("ls -d ~/.pi/agent", cwd);
+    expect(r.hops).toEqual([]);
+    expect(r.paths).toContain(path.join(os.homedir(), ".pi/agent"));
+  });
+
+  it("no hop for a ~ glob operand (an unexpanded * names no place)", async () => {
+    const r = await parseCommand("ls -d ~/.pi/agent/*", cwd);
+    expect(r.hops).toEqual([]);
+  });
+
+  it("no hop for a $HOME expansion either", async () => {
+    const r = await parseCommand("ls -d $HOME/.pi/agent", cwd);
+    expect(r.hops).toEqual([]);
+    expect(r.paths).toContain(path.join(os.homedir(), ".pi/agent"));
+  });
+
   it("no hop for a cwd-relative word — its folder is the shell's cwd, and a cd moves it (round 7)", async () => {
     // A hop says "the word X resolved to Y". A cwd-relative word names no
     // folder at all, and its resolution is against the PARSE-time cwd — which
