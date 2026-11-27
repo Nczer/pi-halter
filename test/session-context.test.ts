@@ -9,7 +9,7 @@
 import { describe, it, expect } from "vitest";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildSessionContext, sessionContextPaths } from "../judge/session-context";
-import { createStore } from "../gate/store";
+import { createStore, registerConfigTrustedPackages } from "../gate/store";
 
 const BASE = "/Users/u/project";
 
@@ -140,6 +140,22 @@ describe("grants", () => {
     expect(out).toContain("### Session grants");
     expect(out).toContain("write dir: /tmp/scratch");
     expect(out).toContain(`bash (cwd ${BASE}): npm test`);
+  });
+
+  // The gate pre-trusts `halter.trustedPackages` before any judge call is made
+  // (`hasTrustedPackage` = session ∪ settings), so the packet names both sources:
+  // stage 2 never decides with less than the gate already settled. Clicked first,
+  // a name in both lists appears once.
+  it("names settings-trusted packages beside a clicked grant, once each", () => {
+    registerConfigTrustedPackages(["ruff", "typescript"]);
+    try {
+      const store = createStore();
+      store.trustPackage("typescript");
+      const out = buildSessionContext(makeCtx([userMsg("go")]), store);
+      expect(out).toContain("trusted packages: typescript, ruff");
+    } finally {
+      registerConfigTrustedPackages([]);
+    }
   });
 
   // docs/dspa-credential-vouch.md: the judge must see the authority alongside

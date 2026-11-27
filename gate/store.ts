@@ -15,10 +15,13 @@ function canonStorePath(p: string): string {
 const ASSIGNMENT_ONLY_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+$/;
 
 /** Operator-trusted packages from settings-ext.json (`halter.trustedPackages`),
- *  registered at activation — survive session reset, same contract as readDirs. */
+ *  registered at activation — survive session reset, same contract as readDirs.
+ *  REPLACE, never merge: activation is the only caller and passes the complete
+ *  list, so the settings file stays the sole source of this set. */
 const configTrustedPackages = new Set<string>();
 
 export function registerConfigTrustedPackages(pkgs: unknown): void {
+  configTrustedPackages.clear();
   if (!Array.isArray(pkgs)) return;
   for (const p of pkgs) {
     if (typeof p === "string" && p.trim().length > 0) configTrustedPackages.add(p.trim());
@@ -151,6 +154,14 @@ export interface Store {
 
   /** Clear all session state. */
   reset(): void;
+}
+
+/** The settings-listed names, for the judge's grants block. Deliberately NOT on
+ *  the Store's `list*` API: the widget's package segment and `/halter-forget`
+ *  show what *this session* can forget, and a settings entry outlives forget by
+ *  design. `hasTrustedPackage` is where the two sets meet — the gate's copy. */
+export function listConfigTrustedPackages(): Set<string> {
+  return new Set(configTrustedPackages);
 }
 
 /**

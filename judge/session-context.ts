@@ -20,7 +20,7 @@
  * context, so they are not the live intent either).
  */
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Store } from "../gate/store";
+import { listConfigTrustedPackages, type Store } from "../gate/store";
 
 /** Last N user messages, verbatim. */
 const USER_MSGS_MAX = 4;
@@ -199,7 +199,10 @@ export function buildSessionContext(ctx: ExtensionContext, store: Store): string
     for (const d of store.listAllowedReadDirs()) {
       if (!store.isInsideAllowedDir(d, "write")) grantLines.push(`read dir: ${d}`);
     }
-    const pkgs = [...store.listTrustedPackages()];
+    // Both sources of trust: a clicked grant (session) and `halter.trustedPackages`
+    // (settings, pre-trusted at activation). The gate consults their union
+    // (`hasTrustedPackage`) — stage 2 must not decide with less than that.
+    const pkgs = [...new Set([...store.listTrustedPackages(), ...listConfigTrustedPackages()])];
     if (pkgs.length > 0) grantLines.push(`trusted packages: ${pkgs.join(", ")}`);
     for (const { sig, cwd } of store.listAllowedBashCwds()) {
       grantLines.push(`bash (cwd ${cwd}): ${sig}`);
