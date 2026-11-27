@@ -260,6 +260,31 @@ describe("intent guards (§4)", () => {
     expect(intentGuardFaults(m, [])).toEqual([`no reported path under ${canon("/Users/u/Strata/design.dxf")}`]);
   });
 
+  it("§4.2: an allowlisted read answers through a symlink, but still answers", async () => {
+    // A read-only allowlisted command (every stage a read verb) relaxes the
+    // ECHO of a textual static prefix, because the judge reports real paths:
+    // `<tmp>/link` resolving to `<tmp>/real` is the same location. The ANSWER
+    // is still required — an empty report or an unrelated path keeps the stop.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "halter-intent-symlink-"));
+    try {
+      const real = path.join(dir, "real");
+      fs.mkdirSync(real);
+      const link = path.join(dir, "link");
+      fs.symlinkSync(real, link);
+      const m = await facts(`cat ${link}/$F`);
+      expect(m.length).toBeGreaterThan(0);
+      // The miss is anchored at the prefix as typed, so the strict echo fails.
+      expect(intentGuardFaults(m, [`${real}/notes.md`])).toHaveLength(1);
+      // With the relaxation: the real-disk path under the prefix answers it.
+      expect(intentGuardFaults(m, [`${real}/notes.md`], { readOnlyAllowlisted: true })).toEqual([]);
+      // An unrelated path, and no report at all, still fault.
+      expect(intentGuardFaults(m, [path.join(dir, "elsewhere.md")], { readOnlyAllowlisted: true })).toHaveLength(1);
+      expect(intentGuardFaults(m, [], { readOnlyAllowlisted: true })).toHaveLength(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("§4.2: the report must name the location itself, not merely live under it", async () => {
     const m = await facts("cat /Users/u/Strata/design.dxf");
     expect(intentGuardFaults(m, [canon("/Users/u/Strata")])).toHaveLength(1);

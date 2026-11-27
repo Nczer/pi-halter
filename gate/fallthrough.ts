@@ -639,8 +639,17 @@ export async function tryDspaAutoAllow(
       const v2 = v1 && v1.approve === "approve"
         ? null
         : await getStage2Verdict(pd, ctx, store, pairDeps);
+      // Judge-self disagreement is still logged (the judge ran, whatever
+      // the floor's stop) — but NO paths line: the floor stopped the
+      // command, so the miss never ran through the floor. The ledger
+      // records faults that ran through; the prompt's decision line still
+      // carries the report (gate.ts).
       logJudgeDiff(pd, "dspa", v1, v2);
       const final = (v2 ?? v1) ?? null;
+      // L2: why no stage decided, from the branch the cascade actually took.
+      // D22 skipped stage 2 (stage 1 approved); a judge that is off or invalid
+      // never ran at all; an approving verdict here is advice the floor
+      // outranks — the stop is the floor's either way.
       const skipped: JudgeSkipped | undefined =
         v1 && v1.approve === "approve"
           ? "d22"
@@ -649,6 +658,8 @@ export async function tryDspaAutoAllow(
             : final?.approve === "approve"
               ? "floor-before-verdict"
               : undefined;
+      // The stop is the FLOOR's (any verdict here is advisory) — count it as
+      // a gate stop, with the verdict's model for counter scoping.
       recordDspaStop("gate", final?.model ?? null);
       updateDspaWidget(ctx);
       return {

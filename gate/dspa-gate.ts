@@ -957,12 +957,32 @@ export function intentGuardFaults(
       faults.push(`credential class (${cred.matchedRule ?? "/proc secrets"})`);
       continue;
     }
-    // §4.2 answer-that-token: for pure read-only allowlisted commands where
-    // stage 2 already approved, don't force an exact path-prefix echo.
-    if (answers.readOnlyAllowlisted && m.role === "read") {
-      continue;
+    // §4.2 answer-that-token. A read-only allowlisted command (every stage an
+    // allowlisted read verb, zero write paths, and stage 2 approved the packet)
+    // relaxes the ECHO of the static prefix, never the ANSWER: a report that
+    // names the location through a symlink (`/private/tmp/x` answering a
+    // `/tmp/…` miss) counts, but an empty report still keeps the stop (D-h) and
+    // an unanchored miss still needs a resolver answer inside the bar.
+    let answered = anchorAnswer(m, reported, answers);
+    if (
+      answered.length === 0 &&
+      answers.readOnlyAllowlisted === true &&
+      m.role === "read" &&
+      m.prefix &&
+      !isUnresolvedPath(m.prefix)
+    ) {
+      const prefixReal = resolvePathReal(m.prefix, "/");
+      answered = reported.filter((p) => {
+        // Only a concrete absolute path can answer; a scheme operand resolved
+        // against the prefix is report garbage, not a location (§4.5).
+        if (!p.startsWith("/") || p.includes("://") || isUnresolvedPath(p)) return false;
+        try {
+          return under(resolvePathReal(p, "/"), prefixReal);
+        } catch {
+          return false;
+        }
+      });
     }
-    const answered = anchorAnswer(m, reported, answers);
     if (answered.length === 0) {
       if (m.prefix) {
         faults.push(`no reported path under ${m.prefix}`);
