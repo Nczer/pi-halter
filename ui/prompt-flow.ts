@@ -10,7 +10,7 @@ import { dspaRetryApproved, dspaStopClass, dspaStopTag, judgeLedgerFields } from
 import { resolveUnresolvedPaths, type ResolutionMap } from "../judge/path-resolver";
 import { isDspatActive, recordDspatOutcome, updateDspatWidget } from "../modes/dspat-mode";
 import type {JudgeResult} from "../judge/judge";
-import { makeManualBar } from "../gate/dspa-gate";
+import { judgeWriteOutside, makeManualBar } from "../gate/dspa-gate";
 import { isPositionalRef } from "../analysis/path-util";
 import { shortenHomeInText } from "./path-display";
 import type { DspaFallthrough } from "../gate/fallthrough";
@@ -350,9 +350,7 @@ export async function showPrompt(
             // verdict is a stage pair too — log its disagreement.
             if (dspa.stage === 1 && dspa.verdict) logJudgeDiff(pd, "dspa", dspa.verdict, v2);
             // D19: no judge verdict may auto-allow a write outside the manual write bar.
-            const writeOutside = v2?.writes?.length
-              ? v2.writes.filter((w) => !store.isInsideAllowedDir(w, "write") && !store.hasAllowedWritePath(w))
-              : [];
+            const writeOutside = judgeWriteOutside(pd, store, v2?.writes);
             const allows =
               v2 &&
               v2.approve === "approve" &&
@@ -384,15 +382,27 @@ export async function showPrompt(
               };
               return { autoAllowed: true, body: null };
             }
+            const retryWriteDirs = writeOutside.filter((d) => d !== "/" && !d.startsWith("<"));
             if (v2) {
-              // An approve that did not auto-allow was held by its risk tier —
-              // the same classification the cascade itself would have written.
-              const rf: DspaFallthrough = {
-                gate: dspa.gate,
-                verdict: v2,
-                stage: 2,
-                ...(v2.approve === "approve" ? { judgeSkipped: "risk-tier" as const } : {}),
-              };
+              const rf: DspaFallthrough = writeOutside.length > 0
+                ? {
+                    gate: {
+                      ok: false,
+                      advisory: true,
+                      stopClass: "write-outside-base",
+                      reason: `write outside base (${writeOutside.slice(0, 2).join(", ")})`,
+                      writeOutside,
+                    },
+                    verdict: v2,
+                    stage: 2,
+                    ...(v2.approve === "approve" ? { judgeSkipped: "floor-before-verdict" as const } : {}),
+                  }
+                : {
+                    gate: dspa.gate,
+                    verdict: v2,
+                    stage: 2,
+                    ...(v2.approve === "approve" ? { judgeSkipped: "risk-tier" as const } : {}),
+                  };
               retryFields = {
                 dspa: dspaStopTag(rf, { onRetry: true }),
                 ...dspaStopClass(rf),
@@ -410,16 +420,21 @@ export async function showPrompt(
               };
               retryFields = { dspa: dspaStopTag(rf), ...dspaStopClass(rf), ...judgeLedgerFields(rf) };
             }
+            const verdictNote = !v2
+              ? undefined
+              : writeOutside.length > 0
+                ? `write outside base (${writeOutside.slice(0, 2).join(", ")})`
+                : v2.approve === "approve"
+                  ? "risk > medium"
+                  : undefined;
             const block = v2
-              ? judgeVerdictBlock(
-                  v2,
-                  2,
-                  v2.approve === "approve"
-                    ? "risk > medium"
-                    : undefined,
-                )
+              ? judgeVerdictBlock(v2, 2, verdictNote)
               : `· call again — stage 2 produced no verdict (${judgeFailPhrase(o2) || "no verdict returned"})`;
-            return { autoAllowed: false, body: baseBody ? `${baseBody}\n\n${block}` : block };
+            return {
+              autoAllowed: false,
+              body: baseBody ? `${baseBody}\n\n${block}` : block,
+              ...(retryWriteDirs.length > 0 ? { writeGrantDirs: retryWriteDirs } : {}),
+            };
           },
         }
       : undefined;
@@ -455,7 +470,7 @@ export async function showPrompt(
   // "Always (path)" — and L1 counts them apart.
   let accreditClicked = false;
   const result = await twoTierAlwaysPrompt(prompt, store, ctx, () => {
-    const rules = RuleGenerator.generatePrimaryRules(decision.promptData);
+    const rules = RuleGenerator.generatePrimaryRules(grantDecision.promptData);
     store.addAllowed(rules);
     // T5 (content-classes): a kind grant is a trust decision about THIS
     // model — record the granting identity so a model switch invalidates
@@ -501,12 +516,13 @@ export async function showPrompt(
     // untrusted-package stop. The store check is session-global.
     for (const pkg of prompt.trustPackages ?? []) store.trustPackage(pkg);
     updateStatus(ctx);
-  }, retryJudge, () => {
-    // D18: the floor stopped a base write lacking a write grant — grant it
+  }, retryJudge, (dirs?: string[]) => {
+    // D18/D19: the floor stopped a write lacking a write grant — grant it
     // (write implies read) for the session; the next identical run passes
     // the floor and the judge decides.
-    if (writeGrantDirs?.length) {
-      store.addAllowed({ writeDirs: writeGrantDirs });
+    const toGrant = dirs?.length ? dirs : writeGrantDirs;
+    if (toGrant?.length) {
+      store.addAllowed({ writeDirs: toGrant });
       updateStatus(ctx);
     }
   }, () => {

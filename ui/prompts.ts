@@ -45,7 +45,7 @@ export interface JudgeExplain {
  * model call (the user is explicitly asking for it).
  */
 export interface JudgeRetry {
-  retry: () => Promise<{ autoAllowed: boolean; body: string | null }>;
+  retry: () => Promise<{ autoAllowed: boolean; body: string | null; writeGrantDirs?: string[] }>;
 }
 
 /** Tier-2 choice indices. */
@@ -69,9 +69,9 @@ interface AlwaysCallbacks {
   onAlwaysBroader?: (dir?: string) => void;
   /** D10: trust the prompt's untrusted packages (session grant). */
   onTrust?: () => void;
-  /** D18: grant write (implies read) for the stopped base dirs (session).
+  /** D18/D19: grant write (implies read) for the stopped dirs (session).
    *  Allow-writes option. */
-  onWriteGrant?: () => void;
+  onWriteGrant?: (dirs?: string[]) => void;
   /** Accredit the stopped credential dir (session). Accreditation option. */
   onAccredit?: () => void;
 }
@@ -82,6 +82,8 @@ interface ConfirmOption {
   label: string;
   title: string;
   body: string;
+  /** When true, apply on single click without a tier-2 confirmation modal. */
+  direct?: boolean;
   /** Runs the mutation callback and returns the flow result. */
   apply: () => PromptResult;
 }
@@ -100,8 +102,9 @@ function confirmOpt(
   label: string,
   config: { title: string; body: string },
   apply: () => PromptResult,
+  direct = false,
 ): ConfirmOption {
-  return { kind: "confirm", label, title: config.title, body: config.body, apply };
+  return { kind: "confirm", label, title: config.title, body: config.body, direct, apply };
 }
 
 /**
@@ -141,7 +144,7 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
     }
     if (!prompt.fileOptionCovered) {
       options.push(
-        confirmOpt(`Always (file): ${prompt.alwaysFileLabel}`, prompt.tier2File!, () => { cb.onAlwaysFile(); return "alwaysFile"; }),
+        confirmOpt(`Always (file): ${prompt.alwaysFileLabel}`, prompt.tier2File!, () => { cb.onAlwaysFile(); return "alwaysFile"; }, true),
       );
     }
     options.push({ kind: "umbrella", label: "Always (broader)", startIdx: 0 });
@@ -152,7 +155,7 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
     const options: AlwaysOption[] = [];
     if (!prompt.fileOptionCovered) {
       options.push(
-        confirmOpt(`Always (file): ${prompt.alwaysLabel}`, prompt.tier2Everything, () => { cb.onAlways(); return "always"; }),
+        confirmOpt(`Always (file): ${prompt.alwaysLabel}`, prompt.tier2Everything, () => { cb.onAlways(); return "always"; }, true),
       );
     }
     options.push(
@@ -188,15 +191,14 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
     );
   }
   if (prompt.includeFileOption && !prompt.fileOptionCovered) {
-    options.push(confirmOpt(`Always (file): ${prompt.alwaysFileLabel}`, prompt.tier2File!, () => { cb.onAlwaysFile(); return "alwaysFile"; }));
+    options.push(confirmOpt(`Always (file): ${prompt.alwaysFileLabel}`, prompt.tier2File!, () => { cb.onAlwaysFile(); return "alwaysFile"; }, true));
   }
   if (prompt.includePathsOption) {
-    options.push(confirmOpt(`Always (paths): ${prompt.alwaysPathsLabel}`, prompt.tier2Paths ?? prompt.tier2Everything, () => { cb.onAlwaysPaths(); return "alwaysPaths"; }));
+    options.push(confirmOpt(`Always (paths): ${prompt.alwaysPathsLabel}`, prompt.tier2Paths ?? prompt.tier2Everything, () => { cb.onAlwaysPaths(); return "alwaysPaths"; }, true));
   }
   if (prompt.trustPackages?.length && cb.onTrust) {
     // D10: per-package trust for fetchable run forms (npx tsc, uvx tsc, …)
-    // — the ONLY command grant for those forms: any args/flags, across
-    // npx/uvx/dlx/x run forms (session-scoped).
+    // — single-click session grant.
     options.push(
       confirmOpt(
         `Trust: ${prompt.trustPackages.join(", ")}`,
@@ -205,16 +207,10 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
           body: `Auto-allow run forms this session (npx/uvx/dlx, any args):\n${prompt.trustPackages.map(p => `  \u2022 ${p}`).join("\n")}`,
         },
         () => { cb.onTrust?.(); return "always"; },
+        true,
       ),
     );
   }
-  // D18: the floor stopped a bash base write lacking a write grant — granting
-  // it is what makes the next identical run pass the floor (the judge then
-  // sees the write state and decides). Session scope, said in full in the
-  // tier-2. One row per grant: when a paths row is on the table and its mint
-  // already records these dirs as WRITES (prompt-flow moved them into the write
-  // tier), that row grants the same thing plus the token resolutions, so a
-  // separate row would be a second click for one decision.
   const pathsRowGrantsWrites = prompt.includePathsOption
     && (prompt.writeGrantDirs ?? []).every(d => (prompt.pathGrantDirs ?? []).includes(d));
   if (prompt.writeGrantDirs?.length && cb.onWriteGrant && !pathsRowGrantsWrites) {
@@ -226,7 +222,8 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
           title: "Confirm Write Grant",
           body: `Grant read + write this session:\n${shown.map(d => `  • ${d}/*`).join("\n")}`,
         },
-        () => { cb.onWriteGrant?.(); return "always"; },
+        () => { cb.onWriteGrant?.(prompt.writeGrantDirs); return "always"; },
+        true,
       ),
     );
   }
@@ -324,10 +321,11 @@ export async function twoTierAlwaysPrompt(
   judge?: JudgeExplain,
   onTrust?: () => void,
   retryJudge?: JudgeRetry,
-  onWriteGrant?: () => void,
+  onWriteGrant?: (dirs?: string[]) => void,
   onAccredit?: () => void,
 ): Promise<PromptResult> {
-  const options = buildAlwaysOptions(prompt, { onAlways, onAlwaysPaths, onAlwaysFile, onAlwaysBroader, onTrust, onWriteGrant, onAccredit });
+  const callbacks: AlwaysCallbacks = { onAlways, onAlwaysPaths, onAlwaysFile, onAlwaysBroader, onTrust, onWriteGrant, onAccredit };
+  let options = buildAlwaysOptions(prompt, callbacks);
 
   // Count this prompt once — not once per loop iteration (Back from tier-2
   // shouldn't inflate the frequency warning).
@@ -426,7 +424,16 @@ export async function twoTierAlwaysPrompt(
     if (showRetry && idx === 1 + options.length + (showJudge ? 1 : 0)) {
       const r = await retryJudge.retry();
       if (r.autoAllowed) return "yes";
-      if (r.body) activePrompt = { ...activePrompt, body: r.body };
+      if (r.body || r.writeGrantDirs?.length) {
+        activePrompt = {
+          ...activePrompt,
+          ...(r.body ? { body: r.body } : {}),
+          ...(r.writeGrantDirs?.length
+            ? { writeGrantDirs: [...new Set([...(activePrompt.writeGrantDirs ?? []), ...r.writeGrantDirs])] }
+            : {}),
+        };
+        if (r.writeGrantDirs?.length) options = buildAlwaysOptions(activePrompt, callbacks);
+      }
       continue;
     }
 
@@ -440,7 +447,7 @@ export async function twoTierAlwaysPrompt(
       continue;
     }
 
-    if (await confirmAlways(ctx, option.title, option.body)) {
+    if (option.direct || await confirmAlways(ctx, option.title, option.body)) {
       return option.apply();
     }
     // Back / cancel → loop
