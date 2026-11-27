@@ -6,8 +6,9 @@ import {
   isAllowedWritePath,
   isProjectPiPathResolved,
   isPathWarnedResolved,
+  isUnderCwd,
 } from "../analysis/path-analysis";
-import { expandTilde, under } from "../analysis/path-util";
+import { expandTilde } from "../analysis/path-util";
 import type {Store, AllowRules, FileRequest, Decision, FilePromptData, DecideOptions} from "./types";
 
 export function decideFile(req: FileRequest, store: Store, opts?: DecideOptions): Decision {
@@ -52,8 +53,8 @@ export function decideFile(req: FileRequest, store: Store, opts?: DecideOptions)
     return { kind: "auto-allow" };
   }
 
-  // Inside cwd (read only, unless warned)
-  const insideCwd = under(resolved, req.cwd);
+  // Inside cwd (read only, unless warned) — canonicalize symlinked cwd
+  const insideCwd = isUnderCwd(resolved, req.cwd);
   if (!isWriteOp && insideCwd && !warnResult.warned) return { kind: "auto-allow" };
   const action = req.toolName.charAt(0).toUpperCase() + req.toolName.slice(1);
 

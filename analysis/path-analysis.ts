@@ -124,9 +124,10 @@ export function isAllowedWritePath(resolved: string): boolean {
  * location that reaches here un-canonicalized still gets the answer the bar
  * gave before, rather than a stop nobody can explain.
  */
-function isUnderCwd(p: string, cwd: string, realCwd: string): boolean {
-  if (under(p, realCwd)) return true;
-  if (realCwd !== cwd && !isUnresolvedPath(cwd) && path.normalize(cwd) === cwd) {
+export function isUnderCwd(p: string, cwd: string, realCwd?: string): boolean {
+  const real = realCwd ?? resolvePathReal(expandTilde(cwd), "/");
+  if (under(p, real)) return true;
+  if (real !== cwd && !isUnresolvedPath(cwd) && path.normalize(cwd) === cwd) {
     return under(p, cwd);
   }
   return false;
@@ -188,19 +189,12 @@ function getHomePiDir(): string {
   return cachedHomePiDir;
 }
 
-/** Per-cwd cache for resolvePathReal(".pi", cwd) — avoids 2-3 realpathSync per file decision. */
-const projectPiDirCache = new Map<string, string>();
-
 /**
  * Check if a pre-resolved path is inside the project's `.pi` dir (but not `~/.pi`).
  * Accepts the already-resolved real path to avoid redundant `realpathSync` calls on the hot path.
  */
 export function isProjectPiPathResolved(resolved: string, cwd: string): boolean {
-  let piDir = projectPiDirCache.get(cwd);
-  if (piDir === undefined) {
-    piDir = resolvePathReal(".pi", cwd);
-    projectPiDirCache.set(cwd, piDir);
-  }
+  const piDir = resolvePathReal(".pi", cwd);
   return under(resolved, piDir) && !under(resolved, getHomePiDir());
 }
 
