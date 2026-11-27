@@ -145,9 +145,13 @@ function movedInStage(stageText: string, base: string | null): MovedFile[] {
     const t = tokens[k];
     if (!t.quoted && REDIRECT_OP_RE.test(t.text)) {
       const target = tokens[k + 1];
-      if (target && !target.quoted) {
-        if (t.text.includes(">")) outTarget = target;
-        else inTarget = target;
+      if (target) {
+        if (t.text.includes(">")) {
+          // Ignore stderr-only redirects (2>, 2>>) so `cat a > out 2> /dev/null` keeps `out`.
+          if (!/^2>/.test(t.text)) outTarget = target;
+        } else {
+          inTarget = target;
+        }
         k++;
       }
       continue;
@@ -172,13 +176,19 @@ function movedInStage(stageText: string, base: string | null): MovedFile[] {
   // has a write-role entry, so the roles come from the flags and the shell.
   if (PASTHROUGH.has(stage.cmd)) {
     const dest = stage.cmd === "dd" ? ddToken(operands, "of") : outTarget;
-    // A `dd` with no `if=` reads stdin: no file, nothing to show. `cat` with
-    // neither a `<` nor a file operand is the same case.
-    const source = stage.cmd === "dd"
-      ? ddToken(operands, "if")
-      : inTarget ?? operands.find((t, k) => !skip.has(k) && !t.text.startsWith("-"));
-    if (!dest || !source) return [];
-    return expandSource(source, base, [describeDest(dest, base)], stage.cmd);
+    if (!dest) return [];
+    const destInfo = [describeDest(dest, base)];
+    if (stage.cmd === "dd") {
+      const source = ddToken(operands, "if");
+      return source ? expandSource(source, base, destInfo, stage.cmd) : [];
+    }
+    // `cat` can concatenate multiple file operands into the redirect target;
+    // inspect every positional source (falling back to `<` stdin redirect).
+    const fileOperands = operands.filter((t, k) => !skip.has(k) && !t.text.startsWith("-"));
+    const sources = fileOperands.length > 0 ? fileOperands : (inTarget ? [inTarget] : []);
+    const out: MovedFile[] = [];
+    for (const src of sources) out.push(...expandSource(src, base, destInfo, stage.cmd));
+    return out;
   }
 
   return [];
@@ -233,7 +243,13 @@ function expandSource(token: QuotedToken, base: string | null, dests: DestInfo[]
     }
     if (paths.length === 0 && note === null) note = "nothing matches this pattern";
   } else {
-    paths = [fs.existsSync(abs) ? fs.realpathSync(abs) : abs];
+    let resolved = abs;
+    try {
+      if (fs.existsSync(abs)) resolved = fs.realpathSync(abs);
+    } catch {
+      /* fall back to lexical path; readFile handles stat/read errors */
+    }
+    paths = [resolved];
   }
   if (paths.length === 0) return [record(abs, null, null, null, note, false)];
 
@@ -255,6 +271,9 @@ function expandSource(token: QuotedToken, base: string | null, dests: DestInfo[]
 /** Stat it, refuse what must not be read, otherwise read it whole. */
 function readFile(source: string, dest: string | null): MovedFile {
   const over = overwrites(dest);
+  if (NEVER_READ_RE.test(source)) {
+    return record(source, dest, null, null, "device or pseudo-file — not read", over);
+  }
   let stat: fs.Stats;
   try {
     stat = fs.statSync(source);
@@ -270,8 +289,8 @@ function readFile(source: string, dest: string | null): MovedFile {
     }
     return record(source, dest, stat.size, null, `folder — ${count} files, contents not shown`, over);
   }
-  if (NEVER_READ_RE.test(source)) {
-    return record(source, dest, stat.size, null, "device or pseudo-file — not read", over);
+  if (!stat.isFile()) {
+    return record(source, dest, null, null, "special file — content not shown", over);
   }
   const warned = isPathWarnedResolved(source, source);
   if (warned.warned) {

@@ -227,11 +227,15 @@ function operandReach(resolved: string, glob: boolean, recursive: boolean): { en
   return { entries: n, capped, countable: true };
 }
 
-/** `-r`/`-R`/`--recursive` in a flag list. */
+/** `-r`/`-R`/`--recursive` in a flag list (stops at `--`). */
 function hasRecursiveFlag(words: string[]): boolean {
-  return words.some(
-    (t) => t === "--recursive" || (t.startsWith("-") && !t.startsWith("--") && t !== "-" && /[rR]/.test(t)),
-  );
+  for (const t of words) {
+    if (t === "--") break;
+    if (t === "--recursive" || (t.startsWith("-") && !t.startsWith("--") && t !== "-" && /[rR]/.test(t))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Mass forms: a delete whose targets the shell supplies (`find -delete`,
@@ -302,10 +306,12 @@ export function assessDeletes(segments: DeleteSegment[]): DeleteScale {
     const quotedTildeOf = (t: string) =>
       t.startsWith("~") && (stage.includes(`'${t}`) || stage.includes(`"${t}`));
 
+    let pastFlags = false;
     for (const a of words.slice(1)) {
-      if (a.startsWith("-")) continue;
+      if (!pastFlags && a === "--") { pastFlags = true; continue; }
+      if (!pastFlags && a.startsWith("-") && a !== "-") continue;
       const raw = unquote(a);
-      if (/^[\d<>]/.test(raw)) continue; // redirection residue
+      if (/^(?:\d*[<>]|[<>])/.test(raw)) continue; // redirection residue
       const computed = COMPUTED_RE.test(raw) || quotedTildeOf(raw);
       const glob = !computed && GLOB_CHARS_RE.test(raw);
       // A pure tilde is deterministic ($HOME) — expand it, as the gate does.
