@@ -18,6 +18,7 @@ import { analyzeCommand } from "../analysis/command-analysis";
 import { decide } from "../decide/engine";
 import { createStore } from "../gate/store";
 import { createContractCwd, removeContractCwd } from "./hermetic-cwd";
+import { canon } from "./canon";
 
 let cwd: string;
 beforeAll(() => { cwd = createContractCwd(); });
@@ -77,7 +78,7 @@ describe("signatures are about the program, not the wrapper", () => {
   it("the deepest chain still resolved names its program and its operands", async () => {
     const a = await analyzeCommand("timeout 5 command timeout 5 command cat /etc/hosts", cwd);
     expect(a.signatures).toEqual(["timeout cat"]);
-    expect(a.paths).toEqual(["/etc/hosts"]);
+    expect(a.paths).toEqual([canon("/etc/hosts")]);
   });
 });
 
@@ -86,7 +87,7 @@ describe("a wrapped command still gets its operands modeled", () => {
   it("a wrapped read of an outside location leaves a path for the location bar", async () => {
     for (const cmd of ["nice cat /etc/hosts", "command cat /etc/hosts", "nice command cat /etc/hosts"]) {
       const a = await analyzeCommand(cmd, cwd);
-      expect(a.paths, cmd).toContain("/etc/hosts");
+      expect(a.paths, cmd).toContain(canon("/etc/hosts"));
       expect((await decide({ type: "bash", command: cmd, cwd }, createStore())).kind, cmd).not.toBe("auto-allow");
     }
   });
@@ -96,7 +97,7 @@ describe("a wrapped command still gets its operands modeled", () => {
     // path-aware program, so the base it operated on left no trace.
     for (const cmd of ["cd /etc && nice ls", "cd /etc && command ls", "cd /etc && nice cat passwd", "cd /etc && nice nice ls"]) {
       const a = await analyzeCommand(cmd, cwd);
-      expect(a.paths, cmd).toContain("/etc");
+      expect(a.paths, cmd).toContain(canon("/etc"));
       expect((await decide({ type: "bash", command: cmd, cwd }, createStore())).kind, cmd).not.toBe("auto-allow");
     }
   });

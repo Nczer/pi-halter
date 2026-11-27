@@ -40,6 +40,16 @@ vi.mock("../ui/prompt-flow", () => ({
   showPrompt: vi.fn(async () => ({ allowed: true })),
 }));
 
+// `judgeInCwdWrites` is an operator setting, and `readJudgeInCwdWrites()`
+// otherwise reads the real ~/.pi/agent/settings-ext.json — a suite must not
+// change behaviour with the machine it runs on. Pinned to the shipped default
+// here; the probe tests flip the flag.
+let judgeInCwdWrites = false;
+vi.mock("../halter-settings", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../halter-settings")>();
+  return { ...actual, readJudgeInCwdWrites: () => judgeInCwdWrites };
+});
+
 const tmpLog = path.join(os.tmpdir(), `dspa-test-log-${process.pid}.jsonl`);
 
 function verdict(partial: Partial<JudgeResult> = {}): JudgeResult {
@@ -205,6 +215,7 @@ beforeEach(() => {
   );
   resetDspa();
   resetDspat();
+  judgeInCwdWrites = false;
   fs.rmSync(tmpLog, { force: true });
   process.env.HALTER_DECISION_LOG = tmpLog;
 });
@@ -690,6 +701,7 @@ describe("D11: content review of manual auto-alls (clause A extension)", () => {
 
   it("file write auto-allow is probed (judge on) — judged in full, approve/low → auto-allow", async () => {
     setDspaActive(true);
+    judgeInCwdWrites = true;
     const tmp = scriptCwd();
     try {
       const target = path.join(tmp, "note.txt");
@@ -722,6 +734,40 @@ describe("D11: content review of manual auto-alls (clause A extension)", () => {
         expect(promptFlow.showPrompt).not.toHaveBeenCalled();
         expect(logLines()[0].kind).toBe("auto-allow");
         expect(String(logLines()[0].reason)).toContain("dspa: judge approved (stage 1, m-test)");
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("in-cwd file write is NOT probed when judgeInCwdWrites is false (shipped default)", async () => {
+    setDspaActive(true);
+    const tmp = scriptCwd();
+    try {
+      const target = path.join(tmp, "note.txt");
+      const promptDecision: Decision = {
+        kind: "prompt",
+        promptData: {
+          type: "file", action: "write", filePath: target, resolved: target, cwd: tmp,
+          outsideDir: null, isWriteOp: true, warnedRule: null, symlinkHint: null,
+          exists: false, content: "hello\n",
+        },
+      };
+      const spy = vi.spyOn(decisionEngine, "decide").mockResolvedValue(promptDecision);
+      try {
+        await gate(
+          { type: "file", toolName: "write", filePath: target, cwd: tmp, content: "hello\n" },
+          makeCtx(), createStore(), () => ({ block: true, reason: "must not prompt" }),
+        );
+        // No probe re-decide, no judge call, no prompt: the floor's scope is
+        // inside cwd, so the write is auto-allowed on the spot.
+        expect(decisionEngine.decide).toHaveBeenCalledTimes(1);
+        expect(judgePrompt.getJudgeVerdict).not.toHaveBeenCalled();
+        expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+        expect(logLines()[0].kind).toBe("auto-allow");
+        expect(String(logLines()[0].reason)).toContain("judgeInCwdWrites=false");
       } finally {
         spy.mockRestore();
       }
@@ -945,16 +991,19 @@ describe("fall-through", () => {
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 
-  it("file outside base → gate stop stands, judge runs advisory (D11)", async () => {
+  it("file outside base → gate stop stands, prompt is immediate (routine scope stop)", async () => {
     setDspaActive(true);
-    // The mocks return no verdict, so the prompt is bare — the point is the
-    // advisory flow: both stages run, the floor's stop stays in the log.
+    // A routine scope stop prompts with no advisory judge call: the floor
+    // already names the scope, so an LLM review adds latency without changing
+    // the outcome (AUTO_ADVISORY_STOPS in gate/fallthrough.ts). Explain stays
+    // available; the stop stays in the log.
     await runGate(fileDecision());
-    expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
-    expect(judgePrompt.getStage2Verdict).toHaveBeenCalledTimes(1);
+    expect(judgePrompt.getJudgeVerdict).not.toHaveBeenCalled();
+    expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
     const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
     expect(fallthrough?.gate.ok).toBe(false);
     expect(fallthrough?.verdict).toBeNull();
+    expect(fallthrough?.judgeSkipped).toBe("not-run");
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 

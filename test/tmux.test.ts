@@ -12,6 +12,7 @@ import {
 import { resolvePathReal } from "../analysis/path-analysis";
 import { UNKNOWN_CWD_MARKER } from "../analysis/path-util";
 import { MIRROR_CASES } from "./shared-cases";
+import { canon } from "./canon";
 
 const cwd = "/home/user/project";
 
@@ -188,14 +189,14 @@ describe("tmux: send-keys payload cwd threading (a cd inside the payload re-base
 
   it("dot token re-bases on the payload cd; the session-cwd resolution drops", async () => {
     const { analysis, decision: dec } = await decision("tmux send-keys -t foo 'cd /var/tmp && cat ../x.txt' Enter");
-    expect(analysis.paths).toContain("/var/x.txt");
+    expect(analysis.paths).toContain(canon("/var/x.txt"));
     expect(analysis.paths).not.toContain(staleOf("../x.txt"));
     expect(isPrompt(dec)).toBe(true);
   });
 
   it("pipe inside the payload re-bases too (`ls ../ | head`)", async () => {
     const { analysis, decision: dec } = await decision("tmux send-keys -t foo 'cd /var/tmp && ls ../ | head' Enter");
-    expect(analysis.paths).toContain("/var");
+    expect(analysis.paths).toContain(canon("/var"));
     expect(analysis.paths).not.toContain(staleOf("../"));
     expect(isPrompt(dec)).toBe(true);
   });
@@ -220,21 +221,21 @@ describe("tmux: send-keys payload cwd threading (a cd inside the payload re-base
 
   it("base access: `cd /var/tmp && ls` (no dot token at all) touches the base — prompt, not auto-allow", async () => {
     const { analysis, decision: dec } = await decision("tmux send-keys -t foo 'cd /var/tmp && ls' Enter");
-    expect(analysis.paths).toContain("/var/tmp");
+    expect(analysis.paths).toContain(canon("/var/tmp"));
     expect(isPrompt(dec)).toBe(true);
   });
 
   it("multipipe: first AND middle stages re-base (all stages share the pane shell cwd)", async () => {
     const { analysis } = await decision("tmux send-keys -t foo 'cd /var/tmp && cat ../a.txt | cat ../b.txt | tail' Enter");
-    expect(analysis.paths).toContain("/var/a.txt");
-    expect(analysis.paths).toContain("/var/b.txt");
+    expect(analysis.paths).toContain(canon("/var/a.txt"));
+    expect(analysis.paths).toContain(canon("/var/b.txt"));
     expect(analysis.paths).not.toContain(staleOf("../a.txt"));
     expect(analysis.paths).not.toContain(staleOf("../b.txt"));
   });
 
   it("subshell: the inner cd re-bases; the outer pane base is untouched", async () => {
     const { analysis, decision: dec } = await decision("tmux send-keys -t foo '(cd /var/tmp && cat ../x.txt)' Enter");
-    expect(analysis.paths).toContain("/var/x.txt");
+    expect(analysis.paths).toContain(canon("/var/x.txt"));
     expect(analysis.paths).not.toContain(staleOf("../x.txt"));
     expect(isPrompt(dec)).toBe(true);
   });
@@ -242,12 +243,12 @@ describe("tmux: send-keys payload cwd threading (a cd inside the payload re-base
   it("subshell + outer segment: the outer session-cwd resolution stays (keep-guard across depths)", async () => {
     const { analysis } = await decision("tmux send-keys -t foo 'cat ../x.txt; (cd /var/tmp && cat ../x.txt)' Enter");
     expect(analysis.paths).toContain(staleOf("../x.txt"));
-    expect(analysis.paths).toContain("/var/x.txt");
+    expect(analysis.paths).toContain(canon("/var/x.txt"));
   });
 
   it("$PWD tokens re-base on the payload cd", async () => {
     const { analysis } = await decision("tmux send-keys -t foo 'cd /var/tmp && cat $PWD/../x.txt' Enter");
-    expect(analysis.paths).toContain("/var/x.txt");
+    expect(analysis.paths).toContain(canon("/var/x.txt"));
   });
 });
 

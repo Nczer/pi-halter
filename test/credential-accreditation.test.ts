@@ -19,7 +19,7 @@ let ROOT: string;
 let store: ReturnType<typeof createStore>;
 
 beforeAll(() => {
-  ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "halter-accred-"));
+  ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "halter-accred-")));
   fs.mkdirSync(path.join(ROOT, "sub"));
   for (const f of ["ca.pem", "sub/intermediate.pem", "id_rsa.pem"]) fs.writeFileSync(path.join(ROOT, f), "x");
 });

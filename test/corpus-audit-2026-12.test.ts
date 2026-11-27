@@ -16,6 +16,7 @@ import { analyzeCommand } from "../analysis/command-analysis";
 import { decide } from "../decide/engine";
 import { checkDspaGate } from "../gate/dspa-gate";
 import { createStore } from "../gate/store";
+import { canon } from "./canon";
 
 let ROOT: string;
 beforeAll(() => {
@@ -105,7 +106,7 @@ describe("a shell-escaped quote is one word, not two", () => {
     // `'/etc/pa'\\''sswd'` is the shell's way of spelling `/etc/pa'sswd`. Split
     // at the escape, the residue fed a credential glob the command never typed.
     const a = await analyzeCommand(String.raw`cat '/etc/pa'\'sswd'`, ROOT);
-    expect(a.paths).toContain("/etc/pa'sswd");
+    expect(a.paths).toContain(canon("/etc/pa'sswd"));
     expect(a.risk.reasons.filter((r) => r.startsWith("glob-unverified"))).toEqual([]);
   });
 });

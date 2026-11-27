@@ -771,7 +771,7 @@ describe("outsideDirs: the root is never an approvable folder (step 1)", () => {
 
   it("no over-refusal: a real folder one level down is still a grant", async () => {
     const a = await analyzeCommand("cat /etc/hosts", cwd, bar);
-    expect(a.prompt.outsideDirs).toContain("/etc");
+    expect(a.prompt.outsideDirs).toContain(canon("/etc"));
   });
 });
 

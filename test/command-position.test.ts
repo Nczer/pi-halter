@@ -24,6 +24,7 @@ import { createStore } from "../gate/store";
 import { buildPrompt } from "../ui/prompt-builder";
 import type { Decision } from "../decide/types";
 import { createContractCwd, removeContractCwd } from "./hermetic-cwd";
+import { canon } from "./canon";
 
 let cwd: string;
 
@@ -113,10 +114,10 @@ describe("quoted and escaped program names are path-aware", () => {
   it("their operands join the path set, so the read bar sees them", async () => {
     for (const cmd of ['"cat" /etc/passwd', "\\cat /etc/passwd", '"head" /etc/passwd']) {
       const a = await analyzeCommand(cmd, cwd, { isInsideAllowedDir: () => false });
-      expect(a.paths, cmd).toContain("/etc/passwd");
+      expect(a.paths, cmd).toContain(canon("/etc/passwd"));
       const d = await promptOf(cmd);
       expect(d.promptData, cmd).toMatchObject({ needsPathApproval: true });
-      if (d.promptData.type === "bash") expect(d.promptData.outsideDirs).toContain("/etc");
+      if (d.promptData.type === "bash") expect(d.promptData.outsideDirs).toContain(canon("/etc"));
     }
   });
 

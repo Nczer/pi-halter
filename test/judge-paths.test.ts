@@ -118,7 +118,7 @@ describe("judgePathReport", () => {
       cwd,
       floorPaths: ["/tmp/snap-x/$e"],
     });
-    expect(r2.floorMisses).toEqual(["/tmp/elsewhere/x"]);
+    expect(r2.floorMisses).toEqual([canon("/tmp/elsewhere/x")]);
   });
 
   it("a floor path whose FIRST segment is dynamic gives the floor no anchor", () => {

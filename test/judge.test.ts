@@ -141,14 +141,14 @@ describe("judgment packet", () => {
     expect(p).not.toContain("risk flags:");
     expect(p).not.toContain("obfuscation:");
     expect(p).not.toContain("parse error:");
-    expect(p).toContain("network: none");
+    // network is a default too: an absent line means none (the system prompt says so).
+    expect(p).not.toContain("network:");
     expect(p).toContain("/mnt/Ndr/Projects/foo/target/release (inside)");
   });
 
-  it("an effective base after a cd still names cwd, base, and the base it runs under", () => {
+  it("an effective base after a cd still names cwd/base and the base it runs under", () => {
     const p = buildJudgmentPacket({ ...baseInput, effectiveBase: "/mnt/Ndr/Projects/foo/dist" });
-    expect(p).toContain("cwd:  /mnt/Ndr/Projects/foo");
-    expect(p).toContain("base: /mnt/Ndr/Projects/foo");
+    expect(p).toContain("cwd/base: /mnt/Ndr/Projects/foo");
     expect(p).toContain("effective base: /mnt/Ndr/Projects/foo/dist (after cd)");
   });
 
@@ -218,7 +218,7 @@ describe("judgment packet", () => {
       hasUnsafePattern: false,
     });
     expect(docker).toContain("network: yes (docker)");
-    // Non-network git subcommands stay "none".
+    // Non-network git subcommands print no network line at all.
     const status = buildJudgmentPacket({
       command: "git status",
       cwd: "/w",
@@ -226,7 +226,7 @@ describe("judgment packet", () => {
       riskReasons: [],
       hasUnsafePattern: false,
     });
-    expect(status).toContain("network: none");
+    expect(status).not.toContain("network:");
   });
 
   it("names the registry deps a uv run --with form fetches, with the allowlist verdict", () => {

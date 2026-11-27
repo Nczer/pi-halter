@@ -126,7 +126,7 @@ const OFF: JudgeSettings = { ...DEFAULT_JUDGE_SETTINGS, enabled: false };
 
 let tmp: string;
 beforeAll(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "judge-prompt-"));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "judge-prompt-")));
 });
 afterAll(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -326,7 +326,8 @@ describe("getJudgeVerdict", () => {
     // decision was made from), not a re-parse of the raw command.
     expect(packet).toContain("1. ls -la carried-marker");
     expect(packet).toContain("2. echo second-marker");
-    expect(packet).toContain("network: none");
+    // Defaults are omitted from every packet, carried or not: no network here.
+    expect(packet).not.toContain("network:");
   });
 
   it("an internal throw still resolves to null (fail-safe)", async () => {

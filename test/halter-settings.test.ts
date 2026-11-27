@@ -8,6 +8,7 @@ import {
   resetSettingsCache,
   readConfigReadDirs,
   HALTER_DEFAULTS,
+  JUDGE_DEFAULTS,
 } from "../halter-settings";
 
 /**
@@ -51,11 +52,8 @@ describe("halter-settings", () => {
   it("per-key merge: partial judge object fills in defaults", () => {
     fs.writeFileSync(file, JSON.stringify({ halter: { judge: { thinking: "high" } } }));
     expect(readSettingsFile(file)).toEqual({
-      decisionLog: false,
-      ledgerLog: true,
-      judge: { enabled: true, provider: null, model: null, thinking: "high", timeoutMs: 8000 },
-      mode: "manual",
-      readDirs: [],
+      ...HALTER_DEFAULTS,
+      judge: { ...JUDGE_DEFAULTS, thinking: "high" },
     });
   });
 
@@ -80,11 +78,9 @@ describe("halter-settings", () => {
     }));
     const out = writeSettings({ decisionLog: false }, file);
     expect(out).toEqual({
+      ...HALTER_DEFAULTS,
       decisionLog: false,
-      ledgerLog: true,
-      judge: { enabled: true, provider: null, model: null, thinking: "high", timeoutMs: 8000 },
-      mode: "manual",
-      readDirs: [],
+      judge: { ...JUDGE_DEFAULTS, thinking: "high" },
     });
     const saved = JSON.parse(fs.readFileSync(file, "utf-8"));
     // The judge section survived the toggle write, and so did another

@@ -158,11 +158,11 @@ describe("twoTierAlwaysPrompt: bash with paths", () => {
 
   const prompt = makePrompt({ includePathsOption: true });
 
-  it("calls onAlwaysPaths when Always(paths) → Confirm", async () => {
+  it("grants Always(paths) in one click → onAlwaysPaths", async () => {
     const cb = makeCallbacks();
-    // tier-1: Always(paths) (2), tier-2: Confirm (0)
+    // tier-1: Always(paths) (2) — a direct row, no tier-2
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([2, 0]),
+      prompt, store, makeCtx([2]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile, cb.onAlwaysBroader,
     );
     expect(result).toBe("alwaysPaths");
@@ -190,11 +190,11 @@ describe("twoTierAlwaysPrompt: file outside cwd with broader", () => {
     ],
   });
 
-  it("calls onAlwaysFile when Always(file) → Confirm", async () => {
+  it("grants Always(file) in one click → onAlwaysFile", async () => {
     const cb = makeCallbacks();
-    // tier-1: Always(file) (2), tier-2: Confirm (0)
+    // tier-1: Always(file) (2) — a direct row, no tier-2
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([2, 0]),
+      prompt, store, makeCtx([2]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile, cb.onAlwaysBroader,
     );
     expect(result).toBe("alwaysFile");
@@ -276,11 +276,11 @@ describe("twoTierAlwaysPrompt: file outside cwd layout", () => {
     includeBroaderOption: false,
   });
 
-  it("calls onAlwaysFile when Always(file) → Confirm", async () => {
+  it("grants Always(file) in one click → onAlwaysFile", async () => {
     const cb = makeCallbacks();
-    // tier-1: Always(file) (2), tier-2: Confirm (0)
+    // tier-1: Always(file) (2) — a direct row, no tier-2
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([2, 0]),
+      prompt, store, makeCtx([2]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile,
     );
     expect(result).toBe("alwaysFile");
@@ -429,21 +429,23 @@ describe("twoTierAlwaysPrompt: paths tier decoupled from unsafe command", () => 
     expect(shown).toEqual(["Yes", "Always (paths): /path/*", "No"]);
   });
 
-  it("calls onAlwaysPaths when Always(paths) → Confirm", async () => {
+  it("grants Always(paths) in one click — no confirm tier", async () => {
     const cb = makeCallbacks();
+    const ctx = makeCtx([1]);
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([1, 0]),
+      prompt, store, ctx,
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile,
     );
     expect(result).toBe("alwaysPaths");
+    expect(ctx.__selects).toHaveLength(1);
     expect(cb.onAlwaysPaths).toHaveBeenCalledTimes(1);
     expect(cb.onAlways).not.toHaveBeenCalled();
   });
 
-  it("Back from tier-2 loops back to tier-1, then No", async () => {
+  it("No at tier-1 declines with its reason and grants nothing", async () => {
     const cb = makeCallbacks();
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([1, 1, -1, "no thanks"]),
+      prompt, store, makeCtx([-1, "no thanks"]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile,
     );
     expect(result).toEqual({ kind: "no", reason: "no thanks" });
@@ -472,11 +474,11 @@ describe("twoTierAlwaysPrompt: trust layout (fetchable forms)", () => {
 
   const prompt = makePrompt({ trustPackages: ["tsc"] });
 
-  it("calls onTrust when Trust → Confirm", async () => {
+  it("grants Trust in one click → onTrust", async () => {
     const cb = makeCallbacks();
     const onTrust = vi.fn();
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([2, 0]),
+      prompt, store, makeCtx([2]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile, cb.onAlwaysBroader, undefined, onTrust,
     );
     expect(result).toBe("always");
@@ -610,11 +612,11 @@ describe("twoTierAlwaysPrompt: file broaderPaths (3-level hierarchy)", () => {
     expect(cb.onAlwaysBroader).not.toHaveBeenCalled();
   });
 
-  it("Always(file) → Confirm uses onAlways (not onAlwaysBroader)", async () => {
+  it("a one-click Always(file) uses onAlways (not onAlwaysBroader)", async () => {
     const cb = makeCallbacks();
-    // tier-1: Always(file) (1), tier-2: Confirm (0)
+    // tier-1: Always(file) (1) — a direct row, no tier-2
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([1, 0]),
+      prompt, store, makeCtx([1]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile, cb.onAlwaysBroader,
     );
     expect(result).toBe("always");
@@ -693,10 +695,10 @@ describe("twoTierAlwaysPrompt: paths-only layout (bash no broader)", () => {
 
   const prompt = makePrompt({ includePathsOption: true, includeBroaderOption: false, includeFileOption: false });
 
-  it("calls onAlwaysPaths when Always(paths) → Confirm", async () => {
+  it("grants Always(paths) in one click → onAlwaysPaths", async () => {
     const cb = makeCallbacks();
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([2, 0]),
+      prompt, store, makeCtx([2]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile,
     );
     expect(result).toBe("alwaysPaths");
@@ -779,10 +781,10 @@ describe("twoTierAlwaysPrompt: $HOME paths render as ~/", () => {
     expect(onAccredit).toHaveBeenCalledTimes(1);
   });
 
-  it("shortens the write-grant row and confirms into the grant callback", async () => {
+  it("shortens the write-grant row and grants it in one click", async () => {
     const cb = makeCallbacks();
     const onWriteGrant = vi.fn();
-    const ctx = makeCtx([1, 0]);
+    const ctx = makeCtx([1]);
     await twoTierAlwaysPrompt(
       makePrompt({ includeAlwaysOption: false, writeGrantDirs: [path.join(os.homedir(), "Downloads")] }),
       store, ctx,
@@ -790,7 +792,7 @@ describe("twoTierAlwaysPrompt: $HOME paths render as ~/", () => {
       undefined, undefined, undefined, onWriteGrant,
     );
     expect(ctx.__selects[0][1]).toBe("Allow writes: ~/Downloads");
-    expect(ctx.__selects[1][0]).toBe("Always Yes");
+    expect(ctx.__selects).toHaveLength(1);
     expect(onWriteGrant).toHaveBeenCalledTimes(1);
   });
 });

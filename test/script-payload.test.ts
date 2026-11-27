@@ -17,7 +17,7 @@ import { analyzeCommand } from "../analysis/command-analysis";
 
 let tmp: string;
 beforeAll(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "script-payload-"));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "script-payload-")));
 });
 afterAll(() => {
   fs.rmSync(tmp, { recursive: true, force: true });

@@ -33,7 +33,9 @@ describe("handleFile edit pre-validation security", () => {
     // Isolate from any state left by other tests.
     store.reset();
     existsSpy = vi.spyOn(fs, "existsSync").mockReturnValue(true);
-    statSpy = vi.spyOn(fs, "statSync").mockReturnValue({ size: 100 } as fs.Stats);
+    statSpy = vi
+      .spyOn(fs, "statSync")
+      .mockReturnValue({ size: 100, isFile: () => true } as unknown as fs.Stats);
     readSpy = vi.spyOn(fs, "readFileSync").mockReturnValue("some content that has no match");
   });
 
@@ -103,12 +105,22 @@ describe("handleFile edit pre-validation security", () => {
     expect(result).toEqual({ block: true, reason: expect.stringContaining("no UI") });
   });
 
-  it("pre-validates edits to auto-allow paths (e.g. /tmp)", async () => {
-    // /tmp is an allowed write path → the edit decision is auto-allow →
-    // pre-validation may read it to skip a useless prompt.
+  it("does NOT pre-validate an auto-allow path (no prompt to skip)", async () => {
+    // /tmp is an allowed write path → auto-allow. Pre-validation exists to
+    // skip a useless PROMPT, so an auto-allow never pays for the read; the
+    // edit still passes through.
     const result = await handleFile(makeEditEvent("/tmp/out.ts"), makeCtx());
-    expect(readSpy).toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
     expect(result).toBeUndefined();
+  });
+
+  it("skips pre-validation for a non-regular file (FIFO, device)", async () => {
+    // A FIFO or device can hang or OOM a synchronous read; only a regular
+    // file is pre-validated. The decision (here: prompt) is unaffected.
+    statSpy.mockReturnValue({ size: 100, isFile: () => false } as unknown as fs.Stats);
+    const result = await handleFile(makeEditEvent("src/index.ts", "nope", "bar"), makeCtx());
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(result).toEqual({ block: true, reason: expect.stringContaining("no UI") });
   });
 
   it("skips prompt when oldText === newText (no-op edit will fail)", async () => {

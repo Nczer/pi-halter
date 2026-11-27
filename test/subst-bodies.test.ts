@@ -19,6 +19,7 @@ import { parseCommand } from "../analysis/bash-parser";
 import { decide } from "../decide/engine";
 import { createStore } from "../gate/store";
 import { createContractCwd, removeContractCwd } from "./hermetic-cwd";
+import { canon } from "./canon";
 
 let cwd: string;
 beforeAll(() => { cwd = createContractCwd(); });
@@ -129,7 +130,7 @@ describe("a `;` or `&` inside a body is not the end of the body", () => {
 
   it("the statements after the separator reach the path set", async () => {
     const a = await analyzeCommand("echo $(grep x file.txt; cat /etc/shadow)", cwd);
-    expect(a.paths).toContain("/etc/shadow");
+    expect(a.paths).toContain(canon("/etc/shadow"));
     const b = await analyzeCommand("echo $(ls & rm -rf /)", cwd);
     expect(b.safety.hasUnsafePattern).toBe(true);
   });
@@ -142,13 +143,13 @@ describe("the body runs under the parent's base; its own cd re-bases only the bo
     // gets flagged (same as the top-level `cd /etc && cat passwd`), not a
     // guessed absolute operand path.
     const a = await analyzeCommand("cd /etc && echo \"$(cat passwd)\"", cwd);
-    expect(a.paths).toContain("/etc");
+    expect(a.paths).toContain(canon("/etc"));
   });
 
   it("a body's own cd re-bases the rest of that body", async () => {
     expect(await kind("echo $(cd /etc && cat passwd)")).not.toBe("auto-allow");
     const a = await analyzeCommand("echo $(cd /etc && cat passwd)", cwd);
-    expect(a.paths).toContain("/etc");
+    expect(a.paths).toContain(canon("/etc"));
   });
 
   it("a body's cd does not move the parent's later segments", async () => {
@@ -166,7 +167,7 @@ describe("nested bodies", () => {
   it("an inner body is analyzed too", async () => {
     expect(await kind("echo $(echo \"$(cat /etc/shadow)\")")).not.toBe("auto-allow");
     const a = await analyzeCommand("echo $(echo \"$(cat /etc/shadow)\")", cwd);
-    expect(a.paths).toContain("/etc/shadow");
+    expect(a.paths).toContain(canon("/etc/shadow"));
   });
 
   it("bodies nested past the depth cap fail closed", async () => {

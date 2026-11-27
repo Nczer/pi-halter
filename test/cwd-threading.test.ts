@@ -72,17 +72,17 @@ describe("`&` after a ; separator does not misbackground the first cd (53269a5 r
     const dec = await d("cd /var/tmp; cd /tmp & ls x");
     expect(dec.kind).toBe("prompt");
     if (dec.kind !== "prompt") return;
-    expect((dec.promptData as BashPromptData).outsideDirs).toContain("/var/tmp");
+    expect((dec.promptData as BashPromptData).outsideDirs).toContain(canon("/var/tmp"));
   }, 15000);
 });
 
 describe("trackEffectiveCwd", () => {
   it("threads absolute cd to subsequent segments", () => {
-    expect(trackEffectiveCwd([seg("cd /tmp"), seg("ls")], BASE)).toEqual([BASE, "/tmp"]);
+    expect(trackEffectiveCwd([seg("cd /tmp"), seg("ls")], BASE)).toEqual([BASE, canon("/tmp")]);
   });
 
   it("threads sequential cds, relative ones against the current effective cwd", () => {
-    expect(trackEffectiveCwd([seg("cd /tmp"), seg("cd /var"), seg("ls")], BASE)).toEqual([BASE, "/tmp", "/var"]);
+    expect(trackEffectiveCwd([seg("cd /tmp"), seg("cd /var"), seg("ls")], BASE)).toEqual([BASE, canon("/tmp"), canon("/var")]);
     expect(trackEffectiveCwd([seg("cd ~"), seg("cd .pi"), seg("ls")], BASE)).toEqual([BASE, HOME, path.join(HOME, ".pi")]);
   });
 
@@ -91,9 +91,9 @@ describe("trackEffectiveCwd", () => {
   });
 
   it("handles -L / -P / -- flags and quoted paths", () => {
-    expect(trackEffectiveCwd([seg("cd -P /tmp"), seg("ls")], BASE)).toEqual([BASE, "/tmp"]);
-    expect(trackEffectiveCwd([seg("cd -- /tmp"), seg("ls")], BASE)).toEqual([BASE, "/tmp"]);
-    expect(trackEffectiveCwd([seg('cd "/tmp"'), seg("ls")], BASE)).toEqual([BASE, "/tmp"]);
+    expect(trackEffectiveCwd([seg("cd -P /tmp"), seg("ls")], BASE)).toEqual([BASE, canon("/tmp")]);
+    expect(trackEffectiveCwd([seg("cd -- /tmp"), seg("ls")], BASE)).toEqual([BASE, canon("/tmp")]);
+    expect(trackEffectiveCwd([seg('cd "/tmp"'), seg("ls")], BASE)).toEqual([BASE, canon("/tmp")]);
   });
 
   it("escaped spaces stay a residual (tokenizer splits the word) — base unchanged (fail closed)", () => {
@@ -114,7 +114,7 @@ describe("trackEffectiveCwd", () => {
   it("absolute literal cd recovers an unknown base; relative literal does not", () => {
     expect(
       trackEffectiveCwd([seg("cd $X"), { ...seg("cd /var"), precedingOp: "&&" }, seg("ls")], BASE),
-    ).toEqual([BASE, null, "/var"]);
+    ).toEqual([BASE, null, canon("/var")]);
     expect(
       trackEffectiveCwd([seg("cd $X"), { ...seg("cd sub"), precedingOp: "&&" }, seg("ls")], BASE),
     ).toEqual([BASE, null, null]);
@@ -159,14 +159,14 @@ describe("trackEffectiveCwd", () => {
         [seg("cd /tmp"), { ...seg("echo hi"), precedingOp: "&&" }, { ...seg("cd /var"), precedingOp: "||" }, { ...seg("ls"), precedingOp: "&&" }],
         BASE,
       ),
-    ).toEqual([BASE, "/tmp", null, "/var"]);
+    ).toEqual([BASE, canon("/tmp"), null, canon("/var")]);
     // the branch segment's own absolute literal cd recovers immediately
     expect(
       trackEffectiveCwd(
         [seg("cd /tmp"), { ...seg("cd /var"), precedingOp: "||" }, { ...seg("cd /tmp"), precedingOp: "&&" }, seg("ls")],
         BASE,
       ),
-    ).toEqual([BASE, null, "/var", "/tmp"]);
+    ).toEqual([BASE, null, canon("/var"), canon("/tmp")]);
   });
 
   it("backgrounded segments do not change the base (subshell cwd doesn't persist)", () => {
@@ -181,7 +181,7 @@ describe("trackEffectiveCwd", () => {
         [{ ...seg("sleep 1"), backgrounded: true }, { ...seg("cd /var"), precedingOp: "&" }, seg("ls")],
         BASE,
       ),
-    ).toEqual([BASE, BASE, "/var"]);
+    ).toEqual([BASE, BASE, canon("/var")]);
   });
 });
 
@@ -322,8 +322,8 @@ describe("parser operator metadata (precedingOp / backgrounded)", () => {
 
 describe("reResolveCwdDependentParts", () => {
   it("re-resolves ./ and ../ tokens against the effective cwd", () => {
-    expect(rr(seg("cat ./secret.txt"), "/tmp")).toEqual(["/tmp/secret.txt"]);
-    expect(rr(seg("cat ../x.txt"), "/tmp/a")).toEqual(["/tmp/x.txt"]);
+    expect(rr(seg("cat ./secret.txt"), "/tmp")).toEqual([canon("/tmp/secret.txt")]);
+    expect(rr(seg("cat ../x.txt"), "/tmp/a")).toEqual([canon("/tmp/x.txt")]);
   });
 
   it("treats only a `..` path SEGMENT as relative — not a revspec or a quoted label", () => {
@@ -336,20 +336,20 @@ describe("reResolveCwdDependentParts", () => {
     expect(rr(seg("git log main..release -- src/x.c"), "/home/u/repo")).toEqual([]);
     // A `..` that IS a segment still re-bases under the effective cwd (the parse
     // normalizes the token, so `src/../x.txt` lands in the base itself).
-    expect(rr(seg("cat src/../x.txt"), "/tmp/a/b")).toEqual(["/tmp/a/b/x.txt"]);
-    expect(rr(seg("ls .."), "/tmp/a/b")).toEqual(["/tmp/a"]); // bare `..` too
+    expect(rr(seg("cat src/../x.txt"), "/tmp/a/b")).toEqual([canon("/tmp/a/b/x.txt")]);
+    expect(rr(seg("ls .."), "/tmp/a/b")).toEqual([canon("/tmp/a")]); // bare `..` too
   });
 
   it("re-resolves flag-embedded relative values", () => {
-    expect(rr(seg("sort -o ./out.txt in.txt"), "/tmp/a")).toEqual(["/tmp/a/out.txt"]);
-    expect(rr(seg("grep -r x --include=./y ."), "/tmp/a")).toEqual(["/tmp/a/y"]);
+    expect(rr(seg("sort -o ./out.txt in.txt"), "/tmp/a")).toEqual([canon("/tmp/a/out.txt")]);
+    expect(rr(seg("grep -r x --include=./y ."), "/tmp/a")).toEqual([canon("/tmp/a/y")]);
   });
 
   it("re-resolves $PWD / ${PWD} tokens against the effective cwd", () => {
-    expect(rr(seg("cat $PWD/secret.txt"), "/tmp")).toEqual(["/tmp/secret.txt"]);
-    expect(rr(seg("cat ${PWD}/secret.txt"), "/tmp")).toEqual(["/tmp/secret.txt"]);
-    expect(rr(seg("ls $PWD"), "/tmp/a")).toEqual(["/tmp/a"]);
-    expect(rr(seg("sort -o $PWD/out.txt in.txt"), "/tmp/a")).toEqual(["/tmp/a/out.txt"]);
+    expect(rr(seg("cat $PWD/secret.txt"), "/tmp")).toEqual([canon("/tmp/secret.txt")]);
+    expect(rr(seg("cat ${PWD}/secret.txt"), "/tmp")).toEqual([canon("/tmp/secret.txt")]);
+    expect(rr(seg("ls $PWD"), "/tmp/a")).toEqual([canon("/tmp/a")]);
+    expect(rr(seg("sort -o $PWD/out.txt in.txt"), "/tmp/a")).toEqual([canon("/tmp/a/out.txt")]);
   });
 
   it("resolves unknown-base tokens to the marker (forces path approval)", () => {
@@ -359,7 +359,7 @@ describe("reResolveCwdDependentParts", () => {
   });
 
   it("skipDotPaths collects only $PWD tokens (./.. already resolved by the parser)", () => {
-    expect(rr(seg("cat ./x $PWD/y"), "/tmp", { skipDotPaths: true })).toEqual(["/tmp/y"]);
+    expect(rr(seg("cat ./x $PWD/y"), "/tmp", { skipDotPaths: true })).toEqual([canon("/tmp/y")]);
     expect(rr(seg("cat ./x ../y"), "/tmp", { skipDotPaths: true })).toEqual([]);
   });
 
@@ -413,7 +413,7 @@ describe("cd threading integration (analyzeCommand)", () => {
 
   it("re-resolves relative paths after cd against the runtime cwd", async () => {
     const a = await analyzeCommand("cd /tmp && cat ./secret.txt", CWD);
-    expect(a.paths).toContain("/tmp/secret.txt");
+    expect(a.paths).toContain(canon("/tmp/secret.txt"));
   }, 15000);
 
   it("keeps session-cwd resolution when no cd is present", async () => {
@@ -624,7 +624,7 @@ describe("base-access flagging (cd is navigation, not access)", () => {
       "cd /var/tmp && uv run --with pandas,openpyxl python3 scripts/extract.py --source /tmp/halter-probe.txt 2>&1 | tail -30",
       CWD,
     );
-    expect(a.paths).toContain("/var/tmp");
+    expect(a.paths).toContain(canon("/var/tmp"));
   }, 15000);
 
   it.runIf(fs.existsSync(DOC_EXTRACT))(
@@ -645,11 +645,11 @@ describe("base-access flagging (cd is navigation, not access)", () => {
     // `needle` is a search term, not a file: the base must NOT be flagged,
     // in either argument order (pre-D20 semantics preserved).
     const a1 = await analyzeCommand("cd /var/tmp && rg needle /tmp/halter-probe.txt", CWD);
-    expect(a1.paths).not.toContain("/var/tmp");
+    expect(a1.paths).not.toContain(canon("/var/tmp"));
     const a2 = await analyzeCommand("cd /var/tmp && cat /etc/hostname main.txt", CWD);
-    expect(a2.paths).not.toContain("/var/tmp");
+    expect(a2.paths).not.toContain(canon("/var/tmp"));
     const a3 = await analyzeCommand("cd /var/tmp && cat main.txt /etc/hostname", CWD);
-    expect(a3.paths).not.toContain("/var/tmp");
+    expect(a3.paths).not.toContain(canon("/var/tmp"));
   }, 15000);
 
   it("D20: accepted false-positive class — a slash-bearing non-path flags the base (documented cost)", async () => {
@@ -657,7 +657,7 @@ describe("base-access flagging (cd is navigation, not access)", () => {
     // flagged (over-prompt) — fires only when the base is outside the manual
     // bar, and the user typed the cd, so the named dir is not a surprise.
     const a = await analyzeCommand("cd /var/tmp && jq .a/b /tmp/halter-probe.json", CWD);
-    expect(a.paths).toContain("/var/tmp");
+    expect(a.paths).toContain(canon("/var/tmp"));
   }, 15000);
 
   it("every pipeline stage resolves its operands under the tracked base (3.38.0 stage model)", async () => {
@@ -674,7 +674,7 @@ describe("base-access flagging (cd is navigation, not access)", () => {
       "cd /var/tmp && true | jq .a/b",
     ]) {
       const a = await analyzeCommand(cmd, CWD);
-      expect(a.paths, cmd).toContain("/var/tmp");
+      expect(a.paths, cmd).toContain(canon("/var/tmp"));
     }
   }, 15000);
 
@@ -721,7 +721,7 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
 
   it("cd <dir> && cat ../x: the pre-cwd resolution is gone, only the base one remains", async () => {
     const paths = await pathsOf("cd /var/tmp && cat ../x.txt");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../x.txt"));
   }, 15000);
 
@@ -729,8 +729,8 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
     const paths = await pathsOf(
       "cd /var/tmp && ls ../ ; cat ../../x.txt 2>/dev/null || cat ../x.txt 2>/dev/null",
     );
-    expect(paths).toContain("/var");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var"));
+    expect(paths).toContain(canon("/var/x.txt"));
     // stale: CWD/.. (the `../`) and $HOME/x.txt (the `../x.txt`) must be gone
     expect(paths).not.toContain(os.homedir());
     expect(paths).not.toContain(path.join(os.homedir(), "x.txt"));
@@ -745,18 +745,18 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
   it("a base===cwd twin keeps its session-cwd resolution (stale for one segment, legitimate for the other)", async () => {
     const paths = await pathsOf(`cd /var/tmp && cat ../x.txt; cd ${CWD} && cat ../x.txt`);
     expect(paths).toContain(path.resolve(CWD, "../x.txt")); // seg4's runtime location
-    expect(paths).toContain("/var/x.txt"); // seg2's runtime location
+    expect(paths).toContain(canon("/var/x.txt")); // seg2's runtime location
   }, 15000);
 
   it("redirect dot targets are stale-resolutions too (`cat < ../x`)", async () => {
     const paths = await pathsOf("cd /var/tmp && cat < ../x.txt");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../x.txt"));
   }, 15000);
 
   it("pipe: `ls ../ | head` re-bases the first stage like the unglued form", async () => {
     const paths = await pathsOf("cd /var/tmp && ls ../ | head");
-    expect(paths).toContain("/var");
+    expect(paths).toContain(canon("/var"));
     expect(paths).not.toContain(os.homedir());
   }, 15000);
 
@@ -768,7 +768,7 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
 
   it("|| without a cd on the left keeps the threaded base (no over-freeze)", async () => {
     const paths = await pathsOf("cd /var/tmp && true; ls a || cat ../x.txt");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../x.txt"));
   }, 15000);
 
@@ -790,7 +790,7 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
 
   it("chained cds thread through every hop", async () => {
     const paths = await pathsOf("cd /var && cd tmp && cat ../x.txt");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../x.txt"));
   }, 15000);
 
@@ -807,31 +807,31 @@ describe("stale session-cwd resolutions drop out of post-cd segments (phantom pr
 
   it("multipipe: the first stage re-bases (`cat ../a | head | tail`)", async () => {
     const paths = await pathsOf("cd /var/tmp && cat ../a.txt | head | tail");
-    expect(paths).toContain("/var/a.txt");
+    expect(paths).toContain(canon("/var/a.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../a.txt"));
   }, 15000);
 
   it("multipipe: a MIDDLE stage with a dot token re-bases too (all stages share the shell cwd)", async () => {
     const paths = await pathsOf("cd /var/tmp && cat a.txt | cat ../b.txt | tail");
-    expect(paths).toContain("/var/b.txt");
+    expect(paths).toContain(canon("/var/b.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../b.txt"));
   }, 15000);
 
   it("$PWD tokens re-base on the effective base ($PWD form never reached the parser)", async () => {
     const paths = await pathsOf("cd /var/tmp && cat $PWD/../x.txt");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
   }, 15000);
 
   it("subshell: the inner cd re-bases the dot token; the stale session-cwd resolution drops", async () => {
     const paths = await pathsOf("(cd /var/tmp && cat ../x.txt)");
-    expect(paths).toContain("/var/x.txt");
+    expect(paths).toContain(canon("/var/x.txt"));
     expect(paths).not.toContain(path.resolve(CWD, "../x.txt"));
   }, 15000);
 
   it("subshell + twin: the OUTER segment's session-cwd resolution stays (keep-guard across depths)", async () => {
     const paths = await pathsOf("cat ../x.txt; (cd /var/tmp && cat ../x.txt)");
     expect(paths).toContain(path.resolve(CWD, "../x.txt")); // seg1's runtime location
-    expect(paths).toContain("/var/x.txt"); // subshell's runtime location
+    expect(paths).toContain(canon("/var/x.txt")); // subshell's runtime location
   }, 15000);
 
   it("|| inside a subshell after the inner cd: local branch cwd is unknown → marker", async () => {
@@ -857,19 +857,19 @@ describe("relative PROGRAM words re-base with the cd (argv0 is an executed path)
 
   it("cd <dir> && ../bin/tool names the runtime program, not <cwd>/../bin/tool", async () => {
     const paths = await pathsOf("cd /var/tmp && ../bin/tool --noEmit 2>&1 | head -20");
-    expect(paths).toContain("/var/bin/tool");
+    expect(paths).toContain(canon("/var/bin/tool"));
     expect(paths).not.toContain(path.resolve(CWD, "../bin/tool"));
   }, 15000);
 
   it("cd <dir> && ./tool names the program under the cd target, not under the session cwd", async () => {
     const paths = await pathsOf("cd /var/tmp && ./tool");
-    expect(paths).toContain("/var/tmp/tool");
+    expect(paths).toContain(canon("/var/tmp/tool"));
     expect(paths).not.toContain(path.join(CWD, "tool"));
   }, 15000);
 
   it("a later pipeline stage's relative program re-bases too", async () => {
     const paths = await pathsOf("cd /var/tmp && ls | ../bin/grep x");
-    expect(paths).toContain("/var/bin/grep");
+    expect(paths).toContain(canon("/var/bin/grep"));
     expect(paths).not.toContain(path.resolve(CWD, "../bin/grep"));
   }, 15000);
 
@@ -996,10 +996,10 @@ describe("subshell cd scoping (inner cds never leak the outer base)", () => {
       ({ text, ops: [], hasSubshell: false, subshellDepth: depth, precedingOp });
     // `(cd /var && ls); pwd` — the inner cd must not change the outer base
     expect(trackEffectiveCwd([sub("cd /var"), sub("ls", 1, "&&"), sub("pwd", 0, ";")], BASE))
-      .toEqual([BASE, "/var", BASE]);
+      .toEqual([BASE, canon("/var"), BASE]);
     // nested: `( (cd /var && true); true ); ls` — two levels, both restore
     expect(trackEffectiveCwd([sub("cd /var", 2), sub("true", 2, "&&"), sub("true", 1), sub("ls", 0, ";")], BASE))
-      .toEqual([BASE, "/var", BASE, BASE]);
+      .toEqual([BASE, canon("/var"), BASE, BASE]);
     // an inner cd $VAR freezes only the inner depth
     // an inner (subshell) cd $VAR freezes only the inner depth
     expect(trackEffectiveCwd([sub("cd $D", 1), sub("ls", 1, "&&"), sub("pwd", 0, ";")], BASE)).toEqual([BASE, null, BASE]);
@@ -1020,14 +1020,14 @@ describe("subshell cd scoping (inner cds never leak the outer base)", () => {
   it("inner cd to an outside dir is still flagged via the local base", async () => {
     const r = await d("(cd /etc && ls)");
     expect(r.kind).toBe("prompt");
-    if (r.kind === "prompt") expect((r.promptData as BashPromptData).outsideDirs).toContain("/etc");
+    if (r.kind === "prompt") expect((r.promptData as BashPromptData).outsideDirs).toContain(canon("/etc"));
   }, 15000);
 });
 
 describe("loop cd $d base threading (single-candidate only, fail-closed otherwise)", () => {
   let tmp: string;
   beforeAll(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halter-loopcd-"));
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "halter-loopcd-")));
     fs.mkdirSync(path.join(tmp, "one"));
     fs.mkdirSync(path.join(tmp, "two"));
     fs.writeFileSync(path.join(tmp, "top.txt"), "x");
@@ -1101,7 +1101,7 @@ describe("compound-body chain boundaries (over-freeze fix: for/if/case bodies)",
     // layer, not the threading).
     const a = await analyzeCommand('cd one && for d in x; do [ -d "$d" ] || continue; cat top.txt; done', tmp);
     expect(a.paths).not.toContain(UNKNOWN_CWD_MARKER);
-    expect(a.paths).toContain(path.join(tmp, "one")); // base access under the threaded base
+    expect(a.paths).toContain(canon(path.join(tmp, "one"))); // base access under the threaded base
     expect(a.prompt.unresolved).toEqual([]);
     expect((await d('cd one && for d in x; do [ -d "$d" ] || echo skip; cat top.txt; done')).kind).toBe("auto-allow");
   }, 15000);
@@ -1175,7 +1175,7 @@ describe("compound-body chain boundaries (over-freeze fix: for/if/case bodies)",
   it("trackEffectiveCwd: a branch cd threads over a known base, not an unknown one", () => {
     const branch = (text: string): BashSegment => ({ ...seg(text), conditionalBranch: true });
     // Known pre-cd base: the branch target threads (the other possibility is the in-bar base).
-    expect(trackEffectiveCwd([seg("cd /tmp"), branch("cd /var/tmp"), seg("ls")], BASE)).toEqual([BASE, "/tmp", "/var/tmp"]);
+    expect(trackEffectiveCwd([seg("cd /tmp"), branch("cd /var/tmp"), seg("ls")], BASE)).toEqual([BASE, canon("/tmp"), canon("/var/tmp")]);
     // Unknown pre-cd base: the branch target is only ONE runtime cwd — stays unknown.
     expect(trackEffectiveCwd([seg("cd $D"), branch("cd /tmp"), seg("ls")], BASE)).toEqual([BASE, null, null]);
   });
