@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gate, rejectBash, rejectFile, rejectTool } from "../gate/gate";
+import { ADVISORY_JUDGED_STOPS, CONTEXT_ALWAYS_STOPS } from "../gate/fallthrough";
 import { createStore } from "../gate/store";
 import type {Decision, BashPromptData, FilePromptData, ToolPromptData, ToolRequest} from "../decide/types";
 import * as decisionEngine from "../decide/engine";
@@ -995,7 +996,7 @@ describe("fall-through", () => {
     setDspaActive(true);
     // A routine scope stop prompts with no advisory judge call: the floor
     // already names the scope, so an LLM review adds latency without changing
-    // the outcome (AUTO_ADVISORY_STOPS in gate/fallthrough.ts). Explain stays
+    // the outcome (ADVISORY_JUDGED_STOPS in gate/fallthrough.ts). Explain stays
     // available; the stop stays in the log.
     await runGate(fileDecision());
     expect(judgePrompt.getJudgeVerdict).not.toHaveBeenCalled();
@@ -1023,6 +1024,51 @@ describe("fall-through", () => {
     expect(fallthrough?.gate.ok).toBe(false);
     expect(fallthrough?.verdict?.approve).toBe("approve");
     expect(fallthrough?.stage).toBe(1);
+    expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
+  });
+
+  it("judged-stop membership is pinned: high-risk + trust judged, pure-scope stops bare", () => {
+    // D16's amendment (docs/dspa-redesign.md): an advisory floor stop pays a
+    // blocking judge call only where a verdict can say more than the floor's
+    // own reason. This line is where that set is decided — widening or
+    // narrowing it is a spec change, not a refactor.
+    expect([...ADVISORY_JUDGED_STOPS].sort()).toEqual([
+      "absolute-bar",
+      "credential-pattern",
+      "dangerous",
+      "network-egress",
+      "untrusted-package",
+    ]);
+    // D22's stage-2 skip does not apply to the trust stop (test below).
+    expect([...CONTEXT_ALWAYS_STOPS]).toEqual(["untrusted-package"]);
+  });
+
+  it("untrusted package + stage 1 approve → stage 2 still runs (CONTEXT_ALWAYS_STOPS)", async () => {
+    setDspaActive(true);
+    // Stage 1 is stateless: it can approve `npx cowsay` as a shape without
+    // knowing whether this project wants it. The floor stops the fetch, so the
+    // verdict is advice — and the advice worth reading is the one that has the
+    // session context, which is exactly what D22 would otherwise skip.
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ approve: "approve", risk: "low" }),
+    );
+    vi.mocked(judgePrompt.getStage2Verdict).mockResolvedValue(
+      verdict({ approve: "approve", risk: "medium" }),
+    );
+    await runGate(bashDecision("npx cowsay hello"));
+    expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
+    expect(judgePrompt.getStage2Verdict).toHaveBeenCalledTimes(1);
+    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
+    expect(fallthrough?.gate.ok).toBe(false);
+    if (fallthrough?.gate && !fallthrough.gate.ok) {
+      expect(fallthrough.gate.stopClass).toBe("untrusted-package");
+    }
+    // The stop stands (no auto-allow) and the prompt carries the contextual
+    // verdict — not the stateless one. The recorded "why no stage decided" is
+    // therefore the floor, never the D22 skip.
+    expect(fallthrough?.stage).toBe(2);
+    expect(fallthrough?.verdict?.risk).toBe("medium");
+    expect(fallthrough?.judgeSkipped).toBe("floor-before-verdict");
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 

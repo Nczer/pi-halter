@@ -834,6 +834,11 @@ resolved.
 
 ### D16. Every floor stop is advisory (2026-09-02)
 
+> *Amended by D28 (2026-11-27): every advisory stop still stands and a verdict
+> is still advice, but the pre-prompt judge call is now paid only on
+> `ADVISORY_JUDGED_STOPS`; the six pure-scope stops prompt bare with `Explain`
+> on demand.*
+
 The log's remaining friction: the dev-loop `cp … && npx vitest … ; rm
 <scratch>` shape hit the rm carve-out's `dangerous: [Pattern]
 rmdir/unlink/mv/cp` stop — or a carve-out failure — and prompted BARE:
@@ -1213,7 +1218,8 @@ paying two sequential judge calls).
 **Decisions.**
 - **Stage 1 always runs on a floor stop** (D16 unchanged): the stop stands
   — never an auto-allow — and its verdict renders in the prompt (`—
-  advisory (floor stop stands)`).
+  advisory (floor stop stands)`). *(Amended by D28, 2026-11-27: true only for
+  `ADVISORY_JUDGED_STOPS`; the pure-scope stops prompt bare.)*
 - **Stage 2 is skipped when stage 1 approved** (the approve, any risk
   tier): the prompt carries the stage-1 verdict. When stage 1 denied or
   produced no verdict, stage 2 runs exactly as before (the cross-check is
@@ -1584,6 +1590,58 @@ command's own. Two shapes claimed the exemption without earning it.
 pre-amendment tree): the input-redirect read, the pre-existing clobber, the
 brand-new scratch that must still pass, the effective-cwd delete of the
 just-left directory, and `rm --`.
+
+### D28. An advisory stop pays a judge call only where a verdict adds something (2026-11-27)
+
+**What this amends.** D16's "everything reaches the judge" and D22's
+"**Stage 1 always runs on a floor stop**" are now scoped, not repealed: an
+advisory stop still always *stands* (never an auto-allow) and a verdict is
+still always advice — but the blocking pre-prompt call is paid only on
+`ADVISORY_JUDGED_STOPS` (`network-egress`, `absolute-bar`, `dangerous`,
+`credential-pattern`, `untrusted-package`), and D22's stage-2 skip no longer
+applies to `untrusted-package` (`CONTEXT_ALWAYS_STOPS`). Both sets are
+exported and pinned by test. The six pure-scope stops (`outside-base`,
+`delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`,
+`tool-consent`) prompt bare, with `judgeSkipped: "not-run"`.
+
+**Why — measured, 96 floor stops on this machine's ledger.** The verdict on
+the scope classes was information the operator did not act on:
+`delete-scale` 6 approve / 0 deny (6 allowed), `network-egress` 4/4 (4
+allowed), `outside-base` 27 approve · 5 defer · 1 deny · 3 no-verdict (all 36
+allowed, 10 via `Allow dir`), `full-fs-scan` 2/2 approve (1 allowed, 1
+denied — the one counterexample here). The classes where the judge's denial
+did carry weight (`credential-pattern`: 1 deny, operator denied;
+`judge-declined`) kept their call. A pure-scope stop already names its exact
+locations in its own reason (`outside base (session …)`, `full filesystem
+scan (… /)`), so a stateless verdict on it restates the stop for ~0.6k
+fixed tokens and the latency of a local call.
+
+**This is deliberately not a repeat of `e315cc8`** (D22: making floor stops
+bare went "past the spec" and was reverted the same day, 2026-10-03).
+The differences, all three of them: (a) it is decided and recorded here, with
+the set exported and pinned by a test — the drift D22 complains about is now
+a failing row, not a silent behaviour; (b) `Explain` is offered on every bare
+stop, so the call is one click away instead of absent; (c) the stop that made
+D16's incident painful — the rm/danger class — kept both stages.
+
+**The trust stop gets MORE context, not less.** `untrusted-package` is not a
+scope question: the floor names a *name*, and "what is this package, does it
+belong in this project" is answered by the session context that only stage 2
+carries. Stage 1 is stateless — it knows names, not this repo — so its
+`approve` was precisely the case in which D22 suppressed the informed pass
+(ledger: `npx vitest` in a repo whose test runner is vitest, approved 4/5 by
+stage 1 and allowed anyway). On this stop both stages always run, so the
+verdict in the prompt is the contextual one. Cost: two sequential calls on a
+rare stop (5 in the whole log). Benign-name recognition itself stays
+deterministic and token-free where it belongs: `TRUSTED_PACKAGES`
+(`config/trusted-scripts.ts`) for `uv run --with`, and
+`halter.trustedPackages` plus the prompt's `Trust:` row for the npx/uvx fetch
+forms — the judge is asked about *fit*, never about *whether to trust*.
+
+**Tests** (`test/dspa.test.ts`): membership of both sets pinned directly, and
+`npx <untrusted>` with a stage-1 approve reaching stage 2 (red without the
+`CONTEXT_ALWAYS_STOPS` exemption — "expected to be called 1 times, but got 0
+times"). Suite 4808.
 
 ## 4. Phasing
 

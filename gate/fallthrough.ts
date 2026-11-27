@@ -580,10 +580,45 @@ async function tryIntentOverMiss(
 }
 
 /**
+ * Which advisory floor stops pay a blocking judge call before the prompt
+ * (D16, docs/dspa-redesign.md; amended 2026-11-27). A floor stop always
+ * stands — a verdict here is advice for the operator, never an auto-allow —
+ * so the call is made only where it can say something the floor's own reason
+ * does not: egress, the absolute bar, danger, credentials, and the identity
+ * of a package about to be fetched. The pure-scope stops (`outside-base`,
+ * `delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`,
+ * `tool-consent`) name exact locations, so they prompt BARE: the floor has
+ * already stated the scope and no verdict can change it. `Explain` stays
+ * available on every stop for the opinion on demand. Measured on this
+ * machine's ledger (96 floor stops): the bare classes drew `approve` almost
+ * always (delete-scale 6/6, network-egress 4/4, outside-base 27/36) and the
+ * operator allowed anyway, while the one stop whose verdict ever said deny
+ * (`credential-pattern`) is in this set.
+ */
+export const ADVISORY_JUDGED_STOPS: ReadonlySet<StopClass> = new Set([
+  "network-egress",
+  "absolute-bar",
+  "dangerous",
+  "credential-pattern",
+  "untrusted-package",
+]);
+
+/**
+ * D22 skips stage 2 when stage 1 approved (the stop stands either way, so the
+ * intent pass adds a sequential call that cannot change the outcome). These
+ * stops are exempt: their question — what IS this package, and does it belong
+ * in this project — is answered only by the session context stage 2 carries,
+ * and stage 1's `approve` is precisely the case where that context is missing
+ * (stage 1 is stateless: it knows names, not this repo).
+ */
+export const CONTEXT_ALWAYS_STOPS: ReadonlySet<StopClass> = new Set(["untrusted-package"]);
+
+/**
  * Two-stage dspa attempt (docs/dspa-redesign.md, D2/Q4):
  *  1. Hard gate (dspa-gate.ts) — the floor; failure → advisory
- *     fall-through (D16/D22): stage 1 runs and its verdict renders in
- *     the prompt; stage 2 only when stage 1 did not approve.
+ *     fall-through (D16/D22): on ADVISORY_JUDGED_STOPS stage 1 runs and its
+ *     verdict renders in the prompt, stage 2 only when stage 1 did not
+ *     approve (CONTEXT_ALWAYS_STOPS exempt); the rest prompt bare.
  *  2. Stage 1 (stateless, cached): approve+low → auto-allow. Skipped
  *     entirely for a bash command that executes a file script (T3,
  *     content-classes: the class always escalates, so stage 1 would only
@@ -615,30 +650,20 @@ export async function tryDspaAutoAllow(
     if (pd.type === "bash" && gateResult.misses?.length) {
       return await tryIntentOverMiss(request, pd, ctx, store, gateResult, deps);
     }
-    // D16 (docs/dspa-redesign.md): EVERY floor stop is advisory — the
-    // judge still runs and its verdict renders in the prompt as input to
-    // the allow/deny/grant decision. D22: stage 2 is skipped when stage 1
-    // already approved — the stop stands either way, so the intent pass
-    // (session context) would only add a sequential call, never change
-    // the outcome. Never an auto-allow: the floor's stop stands. (A bare
-    // stop — no judge call — is the defensive fallback below; the gate
-    // currently never emits one.)
-    // Run blocking advisory judge calls only on high-risk floor stops;
-    // routine scope/trust stops prompt immediately (Explain stays available).
-    const AUTO_ADVISORY_STOPS: ReadonlySet<StopClass> = new Set([
-      "network-egress",
-      "absolute-bar",
-      "dangerous",
-      "credential-pattern",
-    ]);
-    if (gateResult.advisory && AUTO_ADVISORY_STOPS.has(gateResult.stopClass)) {
+    // D16/D22 (docs/dspa-redesign.md): a judged stop is advisory — the floor's
+    // stop stands either way, never an auto-allow. Advisory stops outside
+    // ADVISORY_JUDGED_STOPS take the bare fall-through below (`Explain` is the
+    // on-demand judge call for them).
+    if (gateResult.advisory && ADVISORY_JUDGED_STOPS.has(gateResult.stopClass)) {
       // One packet for the pair (stage 2 runs unless stage 1 approved): it is
       // stage-independent, and each build costs a stat/read per reported path.
       const pairDeps = { ...deps, input: deps.input ?? (await buildJudgmentInput(pd, store)) };
       const v1 = await getJudgeVerdict(pd, ctx, store, pairDeps);
-      const v2 = v1 && v1.approve === "approve"
-        ? null
-        : await getStage2Verdict(pd, ctx, store, pairDeps);
+      // D22: an approving stage 1 is final-for-display. CONTEXT_ALWAYS_STOPS
+      // is exempt — there the intent pass's session context is the point.
+      const d22Skip = v1?.approve === "approve"
+        && !CONTEXT_ALWAYS_STOPS.has(gateResult.stopClass);
+      const v2 = d22Skip ? null : await getStage2Verdict(pd, ctx, store, pairDeps);
       // Judge-self disagreement is still logged (the judge ran, whatever
       // the floor's stop) — but NO paths line: the floor stopped the
       // command, so the miss never ran through the floor. The ledger
@@ -651,7 +676,7 @@ export async function tryDspaAutoAllow(
       // never ran at all; an approving verdict here is advice the floor
       // outranks — the stop is the floor's either way.
       const skipped: JudgeSkipped | undefined =
-        v1 && v1.approve === "approve"
+        d22Skip
           ? "d22"
           : judgeStatus(ctx).state !== "ok"
             ? "judge-off"
