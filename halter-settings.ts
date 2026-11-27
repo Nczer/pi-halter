@@ -91,6 +91,13 @@ export const HALTER_DEFAULTS: Record<string, unknown> = {
   judge: JUDGE_DEFAULTS,
   mode: "manual",
   readDirs: [],
+  /** In /dspa, auto-allow non-credential write/edit inside cwd without a judge
+   *  call (false = snappy auto mode; set true to content-judge every in-cwd
+   *  edit when running an unfamiliar or untrusted model). */
+  judgeInCwdWrites: false,
+  /** Operator-trusted package names for fetchable run forms (npx, uvx, dlx),
+   *  read once at activation (same contract as readDirs). */
+  trustedPackages: [],
 };
 
 /**
@@ -111,6 +118,18 @@ export function readSettingsFile(filePath: string = settingsExtPath()): Record<s
 export function readConfigReadDirs(filePath: string = settingsExtPath()): unknown {
   const v = readSettingsFile(filePath)["readDirs"];
   return Array.isArray(v) ? v : [];
+}
+
+/** Whether /dspa should content-judge non-credential write/edit inside cwd. */
+export function readJudgeInCwdWrites(filePath: string = settingsExtPath()): boolean {
+  return readSettingsFile(filePath)["judgeInCwdWrites"] === true;
+}
+
+/** Operator-trusted package names from settings-ext.json (`halter.trustedPackages`). */
+export function readConfigTrustedPackages(filePath: string = settingsExtPath()): string[] {
+  const v = readSettingsFile(filePath)["trustedPackages"];
+  if (!Array.isArray(v)) return [];
+  return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
 }
 
 /**

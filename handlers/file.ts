@@ -366,10 +366,12 @@ export async function handleFile(
   // guard (an analysis crash must yield a block decision, not an exception).
   const decision = await gateDecide(request, store, ctx);
 
-  if (toolName === "edit" && edits && decision.kind !== "block") {
-    // Pre-validation (also for PROMPT decisions): an edit whose oldText can't
-    // match is guaranteed to fail — prompting the user for it is pure noise.
-    // Pass it through so the agent gets the normal tool error instead.
+  if (toolName === "edit" && edits && (decision.kind === "prompt" || dspaWriteProbeActive(ctx))) {
+    // Pre-validation (for PROMPT decisions and D3 write-probe conversions): an
+    // edit whose oldText can't match is guaranteed to fail — prompting the user
+    // for it is pure noise. Pass it through so the agent gets the normal tool
+    // error instead. Skipped for plain manual auto-allows where gate() returns
+    // immediately without prompting.
     //
     // Credential paths are NEVER pre-validated: prompt-vs-silent-failure
     // would leak whether a guessed oldText occurs exactly once in the file — a
@@ -380,9 +382,10 @@ export async function handleFile(
     if (!isCredentialPath) {
       let fileContent: string | null = null;
       try {
-        // Size cap: skip pre-validation on large files rather than blocking the
-        // event loop on a full synchronous read. The edit will simply prompt.
-        if (fs.statSync(resolvedPath).size <= EDIT_PREVALIDATE_MAX_BYTES) {
+        // Regular-file + size cap: skip special files (FIFOs/devices can hang
+        // or OOM readFileSync) and large files rather than stalling the TUI.
+        const st = fs.statSync(resolvedPath);
+        if (st.isFile() && st.size <= EDIT_PREVALIDATE_MAX_BYTES) {
           fileContent = fs.readFileSync(resolvedPath, "utf-8");
         }
       } catch (err) {

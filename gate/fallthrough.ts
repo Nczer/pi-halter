@@ -18,7 +18,11 @@ import type { Store } from "./store";
 import { logDecision, logJudgeDiff, logJudgePaths, logUnresolved, type JudgeLedgerFields, type JudgeSkipped } from "./decision-log";
 import { findExecutedScript } from "../analysis/script-payload";
 import { credentialClassCleared } from "./accreditation";
-import { checkDspaGate, hasFileScriptOutsideCwd, judgeWriteOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
+import { checkDspaGate, hasFileScriptOutsideCwd, insideManualWriteBar, judgeWriteOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
+import { isUnderCwd } from "../analysis/path-analysis";
+import { isAllowedCommand, isSafeSubcommand } from "../config";
+import { getFirstWord } from "../analysis/segment-helpers";
+import { readJudgeInCwdWrites } from "../halter-settings";
 import { resolveUnresolvedPaths } from "../judge/path-resolver";
 import { sanitizeJudgePaths, reportBases, JUDGE_PATHS_MAX } from "../judge/paths";
 import {buildJudgmentInput, getJudgeVerdict, getStage2Verdict, getStage1Outcome, getStage2Outcome, judgeFailPhrase, judgeStatus, type JudgePromptDeps} from "../judge/verdict";
@@ -453,7 +457,18 @@ async function tryIntentOverMiss(
   // The §4.2 answer set, shared by the guard and the ledger rows so a row
   // cannot disagree with the decision it records (§7 `judgePaths`). The bar is
   // the floor's own read bar — an unanchored miss clears only into it.
-  const answers: MissAnswers = { inBar: makeManualBar(store, pd.cwd) };
+  const readOnlyAllowlisted =
+    pd.analysis != null &&
+    pd.analysis.writePaths.length === 0 &&
+    pd.analysis.stageTexts.length > 0 &&
+    pd.analysis.stageTexts.every((stages) =>
+      stages.every((st) => isAllowedCommand(getFirstWord(st)) || isSafeSubcommand(st)),
+    );
+  const answers: MissAnswers = {
+    inBar: makeManualBar(store, pd.cwd),
+    inWriteBar: (p) => isUnderCwd(p, pd.cwd) || insideManualWriteBar(store, p, pd.cwd),
+    readOnlyAllowlisted,
+  };
   const o2 = await getStage2Outcome(pd, ctx, store, deps);
   const v2 = o2.verdict;
   logJudgeDiff(pd, "dspa", null, v2);
@@ -608,7 +623,15 @@ export async function tryDspaAutoAllow(
     // the outcome. Never an auto-allow: the floor's stop stands. (A bare
     // stop — no judge call — is the defensive fallback below; the gate
     // currently never emits one.)
-    if (gateResult.advisory) {
+    // Run blocking advisory judge calls only on high-risk floor stops;
+    // routine scope/trust stops prompt immediately (Explain stays available).
+    const AUTO_ADVISORY_STOPS: ReadonlySet<StopClass> = new Set([
+      "network-egress",
+      "absolute-bar",
+      "dangerous",
+      "credential-pattern",
+    ]);
+    if (gateResult.advisory && AUTO_ADVISORY_STOPS.has(gateResult.stopClass)) {
       // One packet for the pair (stage 2 runs unless stage 1 approved): it is
       // stage-independent, and each build costs a stat/read per reported path.
       const pairDeps = { ...deps, input: deps.input ?? (await buildJudgmentInput(pd, store)) };
@@ -616,17 +639,8 @@ export async function tryDspaAutoAllow(
       const v2 = v1 && v1.approve === "approve"
         ? null
         : await getStage2Verdict(pd, ctx, store, pairDeps);
-      // Judge-self disagreement is still logged (the judge ran, whatever
-      // the floor's stop) — but NO paths line: the floor stopped the
-      // command, so the miss never ran through the floor. The ledger
-      // records faults that ran through; the prompt's decision line still
-      // carries the report (gate.ts).
       logJudgeDiff(pd, "dspa", v1, v2);
       const final = (v2 ?? v1) ?? null;
-      // L2: why no stage decided, from the branch the cascade actually took.
-      // D22 skipped stage 2 (stage 1 approved); a judge that is off or invalid
-      // never ran at all; an approving verdict here is advice the floor
-      // outranks — the stop is the floor's either way.
       const skipped: JudgeSkipped | undefined =
         v1 && v1.approve === "approve"
           ? "d22"
@@ -635,8 +649,6 @@ export async function tryDspaAutoAllow(
             : final?.approve === "approve"
               ? "floor-before-verdict"
               : undefined;
-      // The stop is the FLOOR's (any verdict here is advisory) — count it as
-      // a gate stop, with the verdict's model for counter scoping.
       recordDspaStop("gate", final?.model ?? null);
       updateDspaWidget(ctx);
       return {
@@ -655,6 +667,16 @@ export async function tryDspaAutoAllow(
       autoAllowed: false,
       fallthrough: { gate: gateResult, verdict: null, stage: null, judgeSkipped: "not-run" },
     };
+  }
+  // Fast-path non-credential in-cwd file writes when judgeInCwdWrites is false.
+  if (pd.type === "file" && pd.isWriteOp && pd.outsideDir === null && !pd.warnedRule && !readJudgeInCwdWrites()) {
+    logDecision(request, {
+      kind: "auto-allow",
+      reason: "dspa: in-cwd file write auto-allowed (judgeInCwdWrites=false)",
+    }, { mode: "dspa" });
+    recordDspaAutoAllowed("in-cwd", pdTargetLabel(pd));
+    updateDspaWidget(ctx);
+    return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: null, stage: null } };
   }
   // T3 (content-classes): a bash command that executes a file script (the
   // D3/D11 identification) skips stage 1 — the class always escalates,

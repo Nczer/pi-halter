@@ -24,6 +24,8 @@ import { synthesizeManualBashPrompt } from "../decide/bash-rules";
 import { findExecutedScript } from "../analysis/script-payload";
 import { judgeStatus } from "../judge/verdict";
 import { isDspaActive } from "../modes/dspa-mode";
+import { isUnderCwd } from "../analysis/path-analysis";
+import { readJudgeInCwdWrites } from "../halter-settings";
 import { gateDecide } from "./gate";
 import type { Store } from "./store";
 
@@ -65,10 +67,13 @@ export async function applyDspaConversions(
   if (decision.kind !== "auto-allow" || !dspaWriteProbeActive(ctx)) {
     return decision;
   }
-  // D3: file-write probe.
+  // D3: file-write probe (skipped for in-cwd writes when judgeInCwdWrites is false).
   if (request.type === "file" && request.toolName !== "read") {
-    const probed = await gateDecide(request, store, ctx, { judgeWriteAutoAllows: true });
-    if (probed.kind === "prompt") return probed;
+    const skipInCwd = !readJudgeInCwdWrites() && request.resolvedPath && isUnderCwd(request.resolvedPath, request.cwd);
+    if (!skipInCwd) {
+      const probed = await gateDecide(request, store, ctx, { judgeWriteAutoAllows: true });
+      if (probed.kind === "prompt") return probed;
+    }
   }
   // D11: bash script-payload conversion.
   if (request.type === "bash") {
