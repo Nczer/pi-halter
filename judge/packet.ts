@@ -294,13 +294,8 @@ function buildBashPacket(input: JudgmentBashInput, budget?: PacketBudget): strin
   // two lines says the same thing twice to a model that pays for every line.
   parts.push("## Command");
   if (input.effectiveBase) {
-    // D21: the judge sees the base the command actually operates under
-    // (radius). Grant state is never shown — a small model latched on
-    // "write: NOT granted" and denied legitimate bounded writes; scope
-    // enforcement is the floor's job (read bar, D18 write bar, D19).
     parts.push(
-      `cwd:  ${input.cwd}`,
-      `base: ${input.cwd}`,
+      `cwd/base: ${input.cwd}`,
       `effective base: ${input.effectiveBase} (after cd)`,
     );
   } else {
@@ -338,7 +333,8 @@ function buildBashPacket(input: JudgmentBashInput, budget?: PacketBudget): strin
     ].filter(Boolean);
     lines.push(flags.join(" | "));
   }
-  lines.push(`network: ${detectNetwork(input)}`);
+  const net = detectNetwork(input);
+  if (net !== "none") lines.push(`network: ${net}`);
   // The registry packages a `uv run --with` form fetches at run time, marked
   // with the operator's allowlist verdict (config/trusted-scripts.ts). The
   // annotation above says only that `uv` can reach the network, which leaves
