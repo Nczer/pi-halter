@@ -305,8 +305,14 @@ export function judgePathReport(
   // enforcement agree about what the floor saw.
   const anchors = floorConcrete
     .map((p) => staticPrefixOf(p))
-    .filter((a) => a !== "" && a !== "/" && !floorConcrete.includes(a));
-  const known = [toAbs(floor.cwd, floor.cwd), ...(floor.confirmedDirs ?? []), ...floorConcrete, ...anchors];
+    .filter((a) => a !== "" && a !== "/" && !floorConcrete.includes(a))
+    .map((a) => toAbs(a, floor.cwd));
+  const known = [
+    toAbs(floor.cwd, floor.cwd),
+    ...(floor.confirmedDirs ?? []).map((d) => toAbs(d, floor.cwd)),
+    ...floorConcrete.map((p) => toAbs(p, floor.cwd)),
+    ...anchors,
+  ];
   const misses = paths.filter((p) => !isCovered(p, known));
   // A join WE invented is not evidence. A folderless word on a multi-folder
   // command yields one candidate per folder the command sat in; the WORD is what

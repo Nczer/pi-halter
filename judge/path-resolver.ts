@@ -37,6 +37,7 @@ import {logResolverInfra} from "../gate/decision-log";
 import {isDspaActive} from "../modes/dspa-mode";
 import {isDspatActive} from "../modes/dspat-mode";
 import { expandTilde } from "../analysis/path-util";
+import { resolvePathReal } from "../analysis/path-analysis";
 
 // ── Model call ──
 
@@ -286,6 +287,7 @@ export async function resolveUnresolvedPaths(
           outOfRange++;
           continue;
         }
+        if ((r as { known?: unknown })?.known === false) continue;
         const rd = (r as { dirs?: unknown })?.dirs;
         const dirs = sanitizeDirs(Array.isArray(rd) ? rd : []);
         if (dirs.length > 0) map.set(token, dirs);
@@ -366,6 +368,8 @@ function sanitizeDirs(dirs: unknown[]): string[] {
     if (p === "" || p.startsWith("<")) continue;
     if (p === "~" || p.startsWith("~/")) p = expandTilde(p);
     if (!p.startsWith("/")) continue;
+    p = resolvePathReal(p, "/");
+    if (p === "/") continue;
     if (!out.includes(p)) out.push(p);
     if (out.length >= MAX_DIRS_PER_TOKEN) break;
   }
