@@ -83,7 +83,7 @@ import type { Store } from "./store";
 import { analyzeCommand } from "../analysis/command-analysis";
 import { resolveOpaqueRefs } from "../analysis/var-resolution";
 import { expandTilde, shortenToken, staticPrefixOf, OPAQUE_VAR_DIR, UNKNOWN_CWD_MARKER, under, isUnresolvedPath, rememberedDirOf } from "../analysis/path-util";
-import { isPathWarnedResolved, resolvePathReal, isAllowedReadPath, isAllowedWritePath, isProjectPiPathResolved } from "../analysis/path-analysis";
+import { isPathWarnedResolved, resolvePathReal, isAllowedReadPath, isAllowedWritePath, isProjectPiPathResolved, isUnderCwd } from "../analysis/path-analysis";
 import { scriptFilePathInSegment } from "../analysis/script-payload";
 import { sanitizeJudgePaths, reportBases } from "../judge/paths";
 import type { ResolutionMap } from "../judge/path-resolver";
@@ -235,7 +235,7 @@ export function judgeWriteOutside(
   writes: string[] | undefined,
 ): string[] {
   if (pd.type !== "bash" || !writes?.length) return [];
-  const normCwd = path.resolve(expandTilde(pd.cwd));
+  const realCwd = resolvePathReal(expandTilde(pd.cwd), "/");
   const out: string[] = [];
   // Joined against every folder the command sat in (judge/paths.reportBases):
   // for `cd X && …` the session cwd is the wrong join base, and a relative
@@ -247,7 +247,7 @@ export function judgeWriteOutside(
     // Uncapped on purpose (3.44.0): this IS the D19 bar, so every write the
     // judge claims faces it. The old 8-path log cap lived inside
     // `sanitizeJudgePaths`, which made writes 9+ of a long report unenforced.
-    if (under(p, normCwd)) continue;
+    if (isUnderCwd(p, pd.cwd, realCwd)) continue;
     if (!insideManualWriteBar(store, p, pd.cwd)) {
       // A word that pins no folder still faces the bar: the stop has to name
       // something, so the word itself stands in.
@@ -272,12 +272,12 @@ export function judgeWriteOutside(
 export function hasFileScriptOutsideCwd(pd: PromptData): boolean {
   if (pd.type !== "bash" || !pd.analysis) return false;
   const analysis = pd.analysis;
-  const normCwd = path.resolve(expandTilde(pd.cwd));
+  const realCwd = resolvePathReal(expandTilde(pd.cwd), "/");
   for (let i = 0; i < analysis.parsedSegments.length; i++) {
     const seg = analysis.parsedSegments[i]?.text.trim() ?? "";
     if (!seg) continue;
     const sp = scriptFilePathInSegment(seg, analysis.effectiveCwds[i] ?? pd.cwd);
-    if (sp && !under(sp, normCwd)) return true;
+    if (sp && !isUnderCwd(sp, pd.cwd, realCwd)) return true;
   }
   return false;
 }
@@ -472,8 +472,8 @@ function hasEgressRoutingOverride(cmd: "curl" | "wget", args: string[]): boolean
  *  remote. Words come from the quote-aware tokenizer: a whitespace split made
  *  `-H 'content-type: application/json'` name the bare target `application/json`
  *  (3 of the 10 egress stops in the 2026-10-18 ledger replay). */
-function segmentEgress(seg: string): { token: string; kind: EgressKind } | null {
-  const oper = operativeWords(tokenizeSegment(seg));
+function stageEgress(stage: string): { token: string; kind: EgressKind } | null {
+  const oper = operativeWords(tokenizeSegment(stage));
   // cleanToken: `"ssh" host` is ssh to the shell (git subcommand resolution is
   // quote-aware in gitNetworkSubcommand).
   const first = cleanToken(oper[0] ?? "").toLowerCase();
@@ -492,6 +492,17 @@ function segmentEgress(seg: string): { token: string; kind: EgressKind } | null 
   }
   if (UPLOAD_COPY_COMMANDS.has(first)) return { token: first, kind: "upload" };
   return { token: first, kind: "opaque" };
+}
+
+function segmentEgress(seg: string): { token: string; kind: EgressKind } | null {
+  let inbound: { token: string; kind: EgressKind } | null = null;
+  for (const stage of splitOnPipe(seg)) {
+    const hit = stageEgress(stage);
+    if (!hit) continue;
+    if (hit.kind !== "fetch") return hit;
+    inbound ??= hit;
+  }
+  return inbound;
 }
 
 /** A segment whose command the egress machinery cannot enumerate: not one of the
@@ -606,14 +617,14 @@ function isLoopbackHost(hostWithPort: string): boolean {
  */
 function isLoopbackEgress(command: string, segments: string[]): boolean {
   for (const seg of segments) {
-    const oper = operativeWords(tokenizeSegment(seg));
-    // cleanToken: a quoted curl is still curl (`"curl" http://127…` must
-    // not fall out of the egress classification entirely).
-    const first = cleanToken(oper[0] ?? "").toLowerCase();
-    if (!first) continue;
-    if (isPkgRunForm(first, oper)) continue; // D8 run forms — judged on their own rules
-    if (gitNetworkSubcommand(oper)) return false; // remote destination, never loopback-provable
-    if (NETWORK_COMMANDS.has(first) && !LOOPBACK_EGRESS_CMDS.has(first)) return false;
+    for (const stage of splitOnPipe(seg)) {
+      const oper = operativeWords(tokenizeSegment(stage));
+      const first = cleanToken(oper[0] ?? "").toLowerCase();
+      if (!first) continue;
+      if (isPkgRunForm(first, oper)) continue;
+      if (gitNetworkSubcommand(oper)) return false;
+      if (NETWORK_COMMANDS.has(first) && !LOOPBACK_EGRESS_CMDS.has(first)) return false;
+    }
   }
   const hosts = destinationHosts(command, segments);
   if (!hosts || hosts.length === 0) return false; // unprovable destination — keep the stop
@@ -646,6 +657,21 @@ const HOSTISH_RE = /^(?:[A-Za-z0-9._-]+@|[A-Za-z0-9._-]+:\d|\[[0-9A-Fa-f:.]+\])/
 /** A `scheme://` operand the http(s) URL scan does not cover. */
 const OPAQUE_SCHEME_RE = /:\/\/|^\/{2}/;
 
+/** A bare dotted hostname or IPv4 in positional URL position. */
+const BARE_DOTTED_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+
+/** Common long flags on curl/wget that consume the following token as a value. */
+const CURL_WGET_VALUE_LONG = new Set([
+  "--output", "--output-document", "--header", "--user-agent", "--referer",
+  "--max-time", "--connect-timeout", "--timeout", "--retry", "--retry-delay",
+  "--write-out", "--dump-header", "--cookie", "--cookie-jar", "--user",
+  "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+  "--json", "--form", "--form-string", "--upload-file", "--request", "--method",
+  "--post-data", "--post-file", "--body-data", "--body-file", "--cacert",
+  "--cert", "--key", "--interface", "--range", "--limit-rate", "--directory-prefix",
+  "--append-output", "--output-file", "--tries", "--wait",
+]);
+
 /**
  * Every destination the egress classification can read off the text: URLs
  * anywhere in the command, plus the scheme-less `host[:port]/path` operands
@@ -667,24 +693,41 @@ function destinationHosts(command: string, segments: string[]): string[] | null 
     hosts.push(h);
   }
   for (const seg of segments) {
-    const oper = operativeWords(tokenizeSegment(seg));
-    const first = cleanToken(oper[0] ?? "").toLowerCase();
-    if (!first || !LOOPBACK_EGRESS_CMDS.has(first)) continue;
-    const segArgs = oper.slice(1);
-    // Proxy, routing, config, or URL-file overrides can redirect traffic off
-    // loopback even when every visible URL is local (`curl --proxy=evil:8080
-    // http://127.0.0.1/y`, `curl -xevil:8080 ...`, `--resolve=...`).
-    if (hasEgressRoutingOverride(first as "curl" | "wget", segArgs)) return null;
-    for (const w of segArgs) {
-      const t = cleanToken(w);
-      if (!t || t.startsWith("-")) continue; // flags stay out; their values are not hosts
-      const bare = t.match(BARE_TARGET_RE);
-      if (bare) {
-        hosts.push(bare[1]);
-        continue;
-      }
-      if (!/^https?:\/\//i.test(t) && (HOSTISH_RE.test(t) || OPAQUE_SCHEME_RE.test(t))) {
-        return null;
+    for (const stage of splitOnPipe(seg)) {
+      const oper = operativeWords(tokenizeSegment(stage));
+      const first = cleanToken(oper[0] ?? "").toLowerCase();
+      if (!first || !LOOPBACK_EGRESS_CMDS.has(first)) continue;
+      const cmd = first as "curl" | "wget";
+      const segArgs = oper.slice(1);
+      if (hasEgressRoutingOverride(cmd, segArgs)) return null;
+      const valueShort = cmd === "curl" ? CURL_NON_UPLOAD_VALUE_SHORT : WGET_NON_UPLOAD_VALUE_SHORT;
+      let pastFlags = false;
+      for (let i = 0; i < segArgs.length; i++) {
+        const t = cleanToken(segArgs[i]);
+        if (!t) continue;
+        if (!pastFlags && t === "--") { pastFlags = true; continue; }
+        if (!pastFlags && t.startsWith("-") && t !== "-") {
+          if (t.startsWith("--")) {
+            if (!t.includes("=") && CURL_WGET_VALUE_LONG.has(t.toLowerCase())) i++;
+          } else {
+            for (let c = 1; c < t.length; c++) {
+              const flag = `-${t[c]}`;
+              if (valueShort.has(flag) || (cmd === "curl" && (UPLOAD_BODY_FLAGS.has(flag) || HTTP_METHOD_FLAGS.has(flag)))) {
+                if (c === t.length - 1) i++;
+                break;
+              }
+            }
+          }
+          continue;
+        }
+        const bare = t.match(BARE_TARGET_RE);
+        if (bare) {
+          hosts.push(bare[1]);
+          continue;
+        }
+        if (!/^https?:\/\//i.test(t) && (HOSTISH_RE.test(t) || OPAQUE_SCHEME_RE.test(t) || BARE_DOTTED_HOST_RE.test(t))) {
+          return null;
+        }
       }
     }
   }
@@ -726,10 +769,11 @@ function destinationHosts(command: string, segments: string[]): string[] | null 
  * makes the next run deterministic).
  */
 export function makeManualBar(store: Store, cwd: string): (p: string) => boolean {
+  const realCwd = resolvePathReal(expandTilde(cwd), "/");
   return (p: string) => {
     if (isUnresolvedPath(p)) return false; // an unnameable location is in no bar
     return (
-      under(p, cwd) ||
+      isUnderCwd(p, cwd, realCwd) ||
       store.isInsideAllowedDir(p, "read") ||
       isAllowedReadPath(p) ||
       isAllowedWritePath(p) ||
@@ -857,6 +901,10 @@ export interface MissAnswers {
   resolved?: ResolutionMap;
   /** The manual read bar (`makeManualBar`) the answer must land inside. */
   inBar?: (p: string) => boolean;
+  /** The manual write bar (cwd + allowedWritePaths + session write grants). */
+  inWriteBar?: (p: string) => boolean;
+  /** True when every stage is a read-only allowlisted command with zero write paths. */
+  readOnlyAllowlisted?: boolean;
 }
 
 function anchorAnswer(miss: MissFact, reported: string[], answers: MissAnswers): string[] {
@@ -888,21 +936,19 @@ export function intentGuardFaults(
 ): string[] {
   const faults: string[] = [];
   for (const m of misses) {
-    // §4.1 destructive never rides on a miss: the parse puts this unnamed
-    // location in a WRITE operand position (`> $X/log`, `mv a $UNBOUND`), so
-    // an intent verdict cannot bound the damage. The rm/unlink/rmdir/
-    // truncate/`find -delete`/`xargs rm` shapes are already absolute stops
-    // from §6 D-c — this is the redirect/move half of the same rule. D-g
-    // generalizes it: a CONCRETE out-of-bar write operand is never relaxable
-    // either, so only the two PROXY kinds go to intent: the D-h base-write
-    // proxy (nothing written yet — the floor stops on the new base itself,
-    // which the operator already granted) and a write location read out of a
-    // body's own TEXT, which no operand ever put in a write slot (3.49.0).
-    // Both are judged on the body's content, and D19 holds the write bar
-    // against the paths the judge reports.
+    // §4.1 destructive never rides on a miss — except when an unresolved write
+    // token's static prefix is already inside the write bar with no `..`
+    // traversal (e.g. `/tmp/foo.bak-$(date +%H%M%S)`).
     if (m.role === "write" && m.kind !== "base-write" && m.kind !== "body-write") {
-      faults.push(`write effect at an unnamed location (${m.token})`);
-      continue;
+      const boundedInWriteBar =
+        m.kind === "unresolved" &&
+        m.prefix !== "" &&
+        !m.token.includes("..") &&
+        answers.inWriteBar?.(m.prefix) === true;
+      if (!boundedInWriteBar) {
+        faults.push(`write effect at an unnamed location (${m.token})`);
+        continue;
+      }
     }
     // §4.3 credential ceiling — the static parts of the location name a
     // credential class: intent cannot unlock what the floor would warn on.
@@ -911,10 +957,11 @@ export function intentGuardFaults(
       faults.push(`credential class (${cred.matchedRule ?? "/proc secrets"})`);
       continue;
     }
-    // §4.2 answer-that-token: a judge that never acknowledged the location
-    // class cannot vouch for it — omission is the one way the substitution
-    // turns a stop into a silent wrong-location allow. This is also why an
-    // EMPTY report never clears a miss (D-h: not the `writes: []` variant).
+    // §4.2 answer-that-token: for pure read-only allowlisted commands where
+    // stage 2 already approved, don't force an exact path-prefix echo.
+    if (answers.readOnlyAllowlisted && m.role === "read") {
+      continue;
+    }
     const answered = anchorAnswer(m, reported, answers);
     if (answered.length === 0) {
       if (m.prefix) {
@@ -1113,23 +1160,16 @@ export async function checkDspaGate(
   const untrusted: string[] = [];
   const unvettedOptions: string[] = [];
   for (let i = 0; i < analysis.segments.length; i++) {
-    const seg = analysis.segments[i] ?? "";
-    const ff = segmentFetchPackage(seg);
-    if (!ff) continue;
-    // G7: a select flag (`npx --package=pkg cmd`, `uvx --from pkg cmd`) moves
-    // the fetch: the trailing word is a command INSIDE the selected package(s),
-    // so every one of them needs trust — `npx --package=evil-pkg tsc` used to
-    // pass on a grant for a package the command never fetched. A selected value
-    // the shell decides at run time names no package at all: nothing covers it.
-    if (ff.opaque) { untrusted.push(`${ff.first} <not a name yet>`); continue; }
-    const bad = ff.pkgs.filter((p) => !store.hasTrustedPackage(p));
-    if (bad.length > 0) { untrusted.push(`${ff.first} ${bad.join(" ")}`); continue; }
-    // Trusted package, but uv's own options decide something else: an
-    // interpreter from outside the project (`uvx -p /tmp/evil/python tsc`) or an
-    // install set (`uvx --with evil tsc`) is not the package the Trust click was
-    // about.
-    if (!segmentFetchOptionsOk(seg, analysis.effectiveCwds[i] ?? null)) {
-      unvettedOptions.push(ff.first);
+    const stages = analysis.stageTexts[i]?.length ? analysis.stageTexts[i] : splitOnPipe(analysis.segments[i] ?? "");
+    for (const stage of stages) {
+      const ff = segmentFetchPackage(stage);
+      if (!ff) continue;
+      if (ff.opaque) { untrusted.push(`${ff.first} <not a name yet>`); continue; }
+      const bad = ff.pkgs.filter((p) => !store.hasTrustedPackage(p));
+      if (bad.length > 0) { untrusted.push(`${ff.first} ${bad.join(" ")}`); continue; }
+      if (!segmentFetchOptionsOk(stage, analysis.effectiveCwds[i] ?? null)) {
+        unvettedOptions.push(ff.first);
+      }
     }
   }
   if (untrusted.length > 0) {
@@ -1155,8 +1195,10 @@ export async function checkDspaGate(
   // conspicuous in plain sight, and the generic outside-base reason
   // ("touches paths outside base (/)") understates what the command does.
   for (const seg of analysis.segments) {
-    const scan = rootScanTarget(seg);
-    if (scan) return { ok: false, stopClass: "full-fs-scan", reason: `full filesystem scan (${scan} /)`, advisory: true };
+    for (const stage of splitOnPipe(seg)) {
+      const scan = rootScanTarget(stage);
+      if (scan) return { ok: false, stopClass: "full-fs-scan", reason: `full filesystem scan (${scan} /)`, advisory: true };
+    }
   }
   // D14 (docs/dspa-redesign.md) + D-a (docs/dspa-intent-floor.md): network
   // egress. Only the outbound half of the split is a floor stop — an inbound
@@ -1205,12 +1247,12 @@ export async function checkDspaGate(
   // the one write shape D-g never hands to intent — and because the sentinel
   // stop carries the same writeOutside, so its prompt offers `Allow writes`
   // (D21's one-prompt rule, extended to that reason).
-  const normBase = path.resolve(expandTilde(pd.cwd));
+  const realBase = resolvePathReal(expandTilde(pd.cwd), "/");
   const baseOut: string[] = [];
   for (let i = 0; i < analysis.parsedSegments.length; i++) {
     const base = analysis.effectiveCwds[i];
     if (base === null) continue;
-    if (!isUnresolvedPath(base) && under(base, normBase)) continue;
+    if (!isUnresolvedPath(base) && isUnderCwd(base, pd.cwd, realBase)) continue;
     if (!baseWriteAccess(analysis.parsedSegments[i])) continue;
     if (!insideManualWriteBar(store, base, pd.cwd) && !baseOut.includes(base)) baseOut.push(base);
   }
@@ -1229,7 +1271,7 @@ export async function checkDspaGate(
   for (const p of analysis.writePaths ?? []) {
     if (outsideExempt.has(p) || p.includes("$") || p.includes("`")) continue;
     if (p.startsWith(OPAQUE_VAR_DIR) || p.startsWith(UNKNOWN_CWD_MARKER)) continue;
-    if ((!isUnresolvedPath(p) && under(p, normBase)) || insideManualWriteBar(store, p, pd.cwd)) continue;
+    if ((!isUnresolvedPath(p) && isUnderCwd(p, pd.cwd, realBase)) || insideManualWriteBar(store, p, pd.cwd)) continue;
     if (bodyWrites.has(p) && !isAllowedReadPath(p)) bodyWriteOps.push(p);
     else operandWriteOutside = true;
     const dir = rememberedDirOf(p);
@@ -1520,7 +1562,7 @@ function wrapperReasonsRedundant(segments: string[]): boolean {
     let head = "";
     for (const w of words) {
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
-      head = w.split("/").pop()?.toLowerCase() ?? "";
+      head = cleanToken(w).split("/").pop()?.toLowerCase() ?? "";
       break;
     }
     if (!wrapperCommands.has(head)) return true; // not a wrapper segment
@@ -1548,7 +1590,10 @@ const RM_NOT_CONCRETE_RE = /[*?[~$`]/;
  * to its concrete path before that check; /tmp itself is not a target.
  */
 function isTmpScratchTarget(resolved: string, recursive: boolean): boolean {
-  return !recursive && resolved.startsWith("/tmp/");
+  if (recursive) return false;
+  if (resolved.startsWith("/tmp/")) return true;
+  const tmpReal = resolvePathReal("/tmp", "/");
+  return tmpReal !== "/tmp" && resolved.startsWith(`${tmpReal}/`);
 }
 
 /**
@@ -1558,9 +1603,13 @@ function isTmpScratchTarget(resolved: string, recursive: boolean): boolean {
  * wrapper delegation resolved (`env rm …` is an rm).
  */
 
-function isRmSegment(seg: string): boolean {
-  const first = operativeTokens(seg)[0]?.split("/").pop()?.toLowerCase();
+function isRmStage(stage: string): boolean {
+  const first = operativeTokens(stage)[0]?.split("/").pop()?.toLowerCase();
   return first === "rm";
+}
+
+function isRmSegment(seg: string): boolean {
+  return splitOnPipe(seg).some(isRmStage);
 }
 
 const SELF_WRITE_CMDS = new Set(["tee", "touch", "mkdir"]);
@@ -1613,8 +1662,10 @@ function checkRmTargets(
     const normSegCwd = segCwd !== null && !isUnresolvedPath(segCwd)
       ? resolvePathReal(expandTilde(segCwd), "/")
       : null;
-    const words = operativeTokens(seg);
-    if (isRmSegment(seg)) {
+    const stages = splitOnPipe(seg);
+    const rmStage = stages.find(isRmStage);
+    const words = rmStage ? operativeTokens(rmStage) : operativeTokens(seg);
+    if (rmStage) {
       // Stop flag parsing at `--` so targets starting with `-` are never
       // dropped and tokens after `--` are never misread as `-r`/`--no-preserve-root`.
       let recursive = false;
@@ -1721,7 +1772,7 @@ function checkRmTargets(
         if (!SELF_WRITE_CMDS.has(scmd)) continue;
         for (const t of sw.slice(1)) {
           const target = cleanToken(t);
-          if (t.startsWith("-") || /^[\d<>]/.test(t) || RM_NOT_CONCRETE_RE.test(target)) continue;
+          if (t.startsWith("-") || /^(?:\d*[<>]|[<>])/.test(t) || RM_NOT_CONCRETE_RE.test(target)) continue;
           const expanded = expandTilde(target);
           if (!path.isAbsolute(expanded) && normSegCwd === null) continue;
           const resolved = resolvePathReal(expanded, normSegCwd ?? normSessionCwd);
