@@ -291,13 +291,13 @@ describe("judgment packet", () => {
       ...baseInput,
       command: "uv run --with pandas python3 job.py",
       segments: ["uv run --with pandas python3 job.py"],
-      script: { path: scriptPath, content: "import pandas\n" },
+      scripts: [{ path: scriptPath, content: "import pandas\n" }],
     });
     expect(p).toContain(
       `## Script: ${scriptPath} (operator's trusted scripts dir — this invocation is not trusted)`,
     );
     // A cwd-local script keeps the plain label (judge-prompt.test.ts pins it).
-    const local = buildJudgmentPacket({ ...baseInput, script: { path: "/w/job.py", content: "x" } });
+    const local = buildJudgmentPacket({ ...baseInput, scripts: [{ path: "/w/job.py", content: "x" }] });
     expect(local).toContain("## Script: /w/job.py (untrusted)");
   });
 
@@ -322,7 +322,7 @@ describe("judgment packet", () => {
       segments: ["python3 tools/job.py"],
       riskReasons: [],
       hasUnsafePattern: false,
-      script: { path: "/w/tools/job.py", content },
+      scripts: [{ path: "/w/tools/job.py", content }],
     });
     expect(p).toContain("## Script: /w/tools/job.py (untrusted)");
     expect(p).toContain("line0 = 0");
@@ -336,10 +336,46 @@ describe("judgment packet", () => {
       ...baseInput,
       command: "bash job.sh",
       segments: ["bash job.sh"],
-      script: { path: "/w/job.sh", content },
+      scripts: [{ path: "/w/job.sh", content }],
     });
     expect(p).toContain("````");
     expect(p).not.toMatch(/```not a fence/);
+  });
+
+  // ── D32: one command can execute several scripts ──
+  // 2026-11-29: the payload reader returned the FIRST one, so
+  // `python3 a.py && python3 b.py` packeted a.py and ran b.py unjudged.
+  it("packets every script the command executes, numbered", () => {
+    const p = buildJudgmentPacket({
+      ...baseInput,
+      command: "python3 a.py && python3 b.py",
+      segments: ["python3 a.py", "python3 b.py"],
+      scripts: [
+        { path: "/w/a.py", content: "print('A')" },
+        { path: "/w/b.py", content: "print('B')" },
+      ],
+    });
+    expect(p).toContain("## Script 1/2: /w/a.py (untrusted)");
+    expect(p).toContain("print('A')");
+    expect(p).toContain("## Script 2/2: /w/b.py (untrusted)");
+    expect(p).toContain("print('B')");
+  });
+
+  it("the payload budget is shared — the SECOND script is withheld, never the first", () => {
+    const first = "A".repeat(20_000);
+    const second = "B".repeat(10_000);
+    const scripts = [{ path: "/w/a.py", content: first }, { path: "/w/b.py", content: second }];
+    // No budget: every script rides in full, as D11 requires.
+    const full = buildJudgmentPacket({ ...baseInput, scripts });
+    expect(full).toContain(first);
+    expect(full).toContain(second);
+    const p = buildJudgmentPacket({ ...baseInput, scripts }, { payloadBytes: 24_576 });
+    expect(p).toContain(first);
+    expect(p).not.toContain(second);
+    // The withheld one is still named with its size — a fact the judge weighs.
+    expect(p).toContain(
+      "## Script 2/2: /w/b.py — above this model's 24.0 KB payload budget — content not shown (9.8 KB)",
+    );
   });
 
   // ── D26: the content a copy brings in ──
@@ -956,9 +992,9 @@ describe("judge cache", () => {
   it("misses when the script content changes", async () => {
     const calls: CapturedCall[] = [];
     const opts = { ...baseOpts, stream: fixedStream(() => toolCallReply(VERDICT), calls) };
-    const input = { ...baseInput, command: "python3 job.py", script: { path: "/w/job.py", content: "a=1" } };
+    const input = { ...baseInput, command: "python3 job.py", scripts: [{ path: "/w/job.py", content: "a=1" }] };
     await judge(input, opts);
-    await judge({ ...input, script: { path: "/w/job.py", content: "a=2" } }, opts);
+    await judge({ ...input, scripts: [{ path: "/w/job.py", content: "a=2" }] }, opts);
     expect(calls).toHaveLength(2);
   });
 

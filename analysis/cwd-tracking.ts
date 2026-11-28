@@ -935,7 +935,7 @@ export function baseAccessPath(seg: BashSegment, base: CwdBase, homeFixed = fals
  *    a heredoc or a -c/-e payload. The floor does not interpret script
  *    bodies (D1), so the code may write anywhere under the base. A path-
  *    qualified script FILE is not inline code — its content rides fenced
- *    in the judge packet (findExecutedScript), which stays the backstop.
+ *    in the judge packet (findExecutedScripts), which stays the backstop.
  *  - a write-verb stage (D21) with a base-resolving target: the file
  *    lands under the base and the path set sees only the base (D20's
  *    base flag). A pipeline shares the effective cwd, so any stage

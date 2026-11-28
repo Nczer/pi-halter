@@ -22,7 +22,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {BashPromptData, PromptData} from "../decide/types";
 import type { Store } from "../gate/store";
 import { analyzeCommand } from "../analysis/command-analysis";
-import { findExecutedScript } from "../analysis/script-payload";
+import { findExecutedScripts } from "../analysis/script-payload";
 import { findMovedContent } from "../analysis/moved-content";
 import { isGlobUnverified, globUnverifiedToken } from "../analysis/credentials";
 import { expandTilde } from "../analysis/path-util";
@@ -73,7 +73,9 @@ export async function buildJudgmentInput(
         isInsideAllowedDir: (p) => store.isInsideAllowedDir(p, "read"),
         getConfirmedResolution: (t) => store.getConfirmedResolution(t),
       }));
-    const script = findExecutedScript(analysis, pd.cwd);
+    // Every script the command executes, in segment order (D32): a `&&` chain
+    // runs them all, and the judge has to see them all to clear the command.
+    const scripts = findExecutedScripts(analysis, pd.cwd);
     // D26: the bytes a copy moves are the operation's payload. Read once here
     // so BOTH judge passes see the same packet (the stage-2 retry reuses this
     // input), and read outside the packet builder so that file stays pure.
@@ -105,7 +107,7 @@ export async function buildJudgmentInput(
         : pd.credentialRule,
       paths: analysis.paths,
       outsidePaths: analysis.prompt.outsidePaths ?? [],
-      script,
+      scripts,
       moved,
       effectiveBase,
     };

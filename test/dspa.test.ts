@@ -462,7 +462,7 @@ describe("D19: same-pass write bar on the stage-2 report", () => {
 
   it("an UNIDENTIFIED script (file absent) stays on the stateless fast path", async () => {
     // T3 skips stage 1 only when the D3/D11 identification finds the script
-    // file (findExecutedScript). No file here → no skip, stage 1 decides.
+    // file (findExecutedScripts). No file here → no skip, stage 1 decides.
     await runAnalyzed("python3 scripts/job.py", verdict(), null);
     expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
     expect(promptFlow.showPrompt).not.toHaveBeenCalled();

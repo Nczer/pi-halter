@@ -46,7 +46,7 @@ export function identifyScriptFile(seg: string, base: string): string | null {
 
 /**
  * The script file ONE segment executes (if any): resolved absolute path.
- * The per-segment half of findExecutedScript, shared with the D19
+ * The per-segment half of findExecutedScripts, shared with the D19
  * intent-pass escalation (hasFileScriptOutsideCwd in gate/dspa-gate.ts
  * decides without reading the content). Null for forms without a
  * resolvable file (`bash -c`, computed paths), trusted scripts, and
@@ -87,22 +87,33 @@ export function executedScriptPaths(
 }
 
 /**
- * Find the local script a command executes (if any) and read its content.
- * Null for interpreter forms without a resolvable file (`bash -c`,
- * `python3 -`, `python3 -m x`, computed paths), trusted skill scripts,
+ * The local scripts a command executes, with their content: EVERY segment
+ * that names an untrusted script file, deduped by path in segment order.
+ * Empty for interpreter forms without a resolvable file (`bash -c`,
+ * `python3 -`, `python3 -m x`, computed paths), trusted skill scripts, and
  * missing or non-regular files.
+ *
+ * It returns a list because a command can execute several scripts and the
+ * judge has to see all of them: `python3 a.py && python3 b.py` analyses BOTH
+ * paths (executedScriptPaths) while the first-match reader handed back only
+ * a.py — b.py ran unjudged, and the floor cannot cover for it: it does not
+ * mine a file script's body for paths (a body writing /etc/passwd analyses
+ * `writePaths: []`, measured 2026-11-29).
  */
-export function findExecutedScript(
+export function findExecutedScripts(
   analysis: CommandAnalysis,
   cwd: string,
-): ExecutedScript | null {
+): ExecutedScript[] {
+  const out: ExecutedScript[] = [];
   for (let i = 0; i < analysis.segments.length; i++) {
     const seg = analysis.segments[i].trim();
     if (!seg) continue;
     const p = scriptFilePathInSegment(seg, analysis.effectiveCwds[i] ?? cwd);
-    if (p) return readScriptFile(p);
+    if (!p || out.some((s) => s.path === p)) continue;
+    const s = readScriptFile(p);
+    if (s) out.push(s);
   }
-  return null;
+  return out;
 }
 
 function readScriptFile(resolved: string): ExecutedScript | null {

@@ -16,7 +16,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {PermissionRequest, Decision, PromptData, StopClass} from "../decide/types";
 import type { Store } from "./store";
 import { logDecision, logJudgeDiff, logJudgePaths, logUnresolved, type JudgeLedgerFields, type JudgeSkipped } from "./decision-log";
-import { findExecutedScript } from "../analysis/script-payload";
+import { findExecutedScripts } from "../analysis/script-payload";
 import { credentialClassCleared } from "./accreditation";
 import { checkDspaGate, hasFileScriptOutsideCwd, insideManualWriteBar, judgeWriteOutside, judgeReadOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
 import { isUnderCwd } from "../analysis/path-analysis";
@@ -765,7 +765,7 @@ export async function tryDspaAutoAllow(
   const skipStage1 =
     credentialClassCleared(pd, store) ||
     (pd.type === "bash" && pd.analysis != null &&
-      findExecutedScript(pd.analysis, pd.cwd) !== null);
+      findExecutedScripts(pd.analysis, pd.cwd).length > 0);
   // Stage 1 — stateless (the packet's static analysis is the whole input).
   // Stage 1 and 2 share one packet: it is stage-independent (stage 2 appends
   // its session-context section in judge()), and each build costs a stat/read

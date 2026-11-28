@@ -1622,7 +1622,7 @@ describe("D18: write-mode base access (2026-09-12 incident)", () => {
 
   it("a bare script FILE under the base stays judgeable (D1 — content rides the packet)", async () => {
     // python3 fix.py: the code is a file in the base, not inline — the judge
-    // sees its content (findExecutedScript) and decides. Inline code and
+    // sees its content (findExecutedScripts) and decides. Inline code and
     // bare redirects are the floor's two trigger classes; file scripts are
     // the adjacent judgeable class.
     const r = await checkDspaGate(bashPd(`cd ${HOME_PI} && python3 fix.py`), store);

@@ -21,7 +21,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {Decision, PermissionRequest} from "../decide/types";
 import { synthesizeManualBashPrompt } from "../decide/bash-rules";
-import { findExecutedScript } from "../analysis/script-payload";
+import { findExecutedScripts } from "../analysis/script-payload";
 import { judgeStatus } from "../judge/verdict";
 import { isDspaActive } from "../modes/dspa-mode";
 import { isUnderCwd } from "../analysis/path-analysis";
@@ -78,7 +78,7 @@ export async function applyDspaConversions(
   // D11: bash script-payload conversion.
   if (request.type === "bash") {
     const analysis = decision.analysis;
-    if (analysis && findExecutedScript(analysis, request.cwd) !== null) {
+    if (analysis && findExecutedScripts(analysis, request.cwd).length > 0) {
       const synthetic = synthesizeManualBashPrompt(request, store, analysis);
       if (synthetic?.kind === "prompt") return synthetic;
     }

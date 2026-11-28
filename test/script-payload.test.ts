@@ -9,11 +9,18 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, beforeAll, afterAll, beforeEach } from "vitest";
 import {
-  findExecutedScript,
+  findExecutedScripts,
   scriptFilePathInSegment,
   executedScriptPaths,
 } from "../analysis/script-payload";
 import { analyzeCommand } from "../analysis/command-analysis";
+
+/** D32: the payload reader returns EVERY script a command executes; the
+ *  identification cases below are about one script, so they look at the first. */
+const first = (
+  a: Parameters<typeof findExecutedScripts>[0],
+  cwd: string,
+) => findExecutedScripts(a, cwd)[0] ?? null;
 
 let tmp: string;
 beforeAll(() => {
@@ -28,21 +35,21 @@ beforeEach(() => {
   }
 });
 
-describe("findExecutedScript", () => {
+describe("findExecutedScripts — identification", () => {
   async function analyze(command: string, cwd = tmp) {
     return analyzeCommand(command, cwd);
   }
 
   it("includes an interpreter-run local script", async () => {
     fs.writeFileSync(path.join(tmp, "job.py"), "print('hello from job')\n");
-    const s = findExecutedScript(await analyze("python3 job.py"), tmp);
+    const s = first(await analyze("python3 job.py"), tmp);
     expect(s?.path).toBe(path.join(tmp, "job.py"));
     expect(s?.content).toContain("hello from job");
   });
 
   it("includes a directly-executed local script", async () => {
     fs.writeFileSync(path.join(tmp, "job.sh"), "#!/bin/sh\necho hi\n");
-    const s = findExecutedScript(await analyze("./job.sh"), tmp);
+    const s = first(await analyze("./job.sh"), tmp);
     expect(s?.path).toBe(path.join(tmp, "job.sh"));
     expect(s?.content).toContain("echo hi");
   });
@@ -51,25 +58,25 @@ describe("findExecutedScript", () => {
     const sub = path.join(tmp, "sub");
     fs.mkdirSync(sub);
     fs.writeFileSync(path.join(sub, "job.py"), "print('nested')\n");
-    const s = findExecutedScript(await analyze(`cd ${sub} && python3 job.py`), tmp);
+    const s = first(await analyze(`cd ${sub} && python3 job.py`), tmp);
     expect(s?.path).toBe(path.join(sub, "job.py"));
   });
 
   it("returns null for bash -c (no resolvable file)", async () => {
-    expect(findExecutedScript(await analyze("bash -c 'echo hi'"), tmp)).toBeNull();
+    expect(first(await analyze("bash -c 'echo hi'"), tmp)).toBeNull();
   });
 
   it("returns null for computed script paths", async () => {
-    expect(findExecutedScript(await analyze("python3 $SCRIPT"), tmp)).toBeNull();
+    expect(first(await analyze("python3 $SCRIPT"), tmp)).toBeNull();
   });
 
   it("returns null for executables without a script extension", async () => {
     fs.writeFileSync(path.join(tmp, "tool"), "not a script\n");
-    expect(findExecutedScript(await analyze("./tool"), tmp)).toBeNull();
+    expect(first(await analyze("./tool"), tmp)).toBeNull();
   });
 
   it("returns null when the file does not exist", async () => {
-    expect(findExecutedScript(await analyze("python3 missing.py"), tmp)).toBeNull();
+    expect(first(await analyze("python3 missing.py"), tmp)).toBeNull();
   });
 
   // 2026-10-04 judge.jsonl: `…/node_modules/.bin/vite-node /tmp/hprobe.mts`
@@ -78,7 +85,7 @@ describe("findExecutedScript", () => {
   // not see the payload of).
   it("identifies the script behind a path-like launcher", async () => {
     fs.writeFileSync(path.join(tmp, "probe.mts"), "console.log('mts payload')\n");
-    const s = findExecutedScript(
+    const s = first(
       await analyze('./node_modules/.bin/vite-node probe.mts "x"'), tmp);
     expect(s?.path).toBe(path.join(tmp, "probe.mts"));
     expect(s?.content).toContain("mts payload");
@@ -86,7 +93,7 @@ describe("findExecutedScript", () => {
 
   it("a Node .mts payload is a script (the extension list must cover it)", async () => {
     fs.writeFileSync(path.join(tmp, "x.mts"), "console.log(1)\n");
-    expect(findExecutedScript(await analyze("node x.mts"), tmp)?.path)
+    expect(first(await analyze("node x.mts"), tmp)?.path)
       .toBe(path.join(tmp, "x.mts"));
   });
 
@@ -96,9 +103,58 @@ describe("findExecutedScript", () => {
     // so it became the first positional and the scan stopped there. Every
     // consumer of that one scan (packet payload, D19 escalation, trust) saw null.
     fs.writeFileSync(path.join(tmp, "job.mts"), "console.log('behind a flag value')\n");
-    const s = findExecutedScript(await analyze("node --import jiti/register job.mts"), tmp);
+    const s = first(await analyze("node --import jiti/register job.mts"), tmp);
     expect(s?.path).toBe(path.join(tmp, "job.mts"));
     expect(s?.content).toContain("behind a flag value");
+  });
+});
+
+// D32 (2026-11-29): the reader stopped at the FIRST script, so
+// `python3 a.py && python3 b.py` judged a.py and ran b.py unseen by the model.
+// The floor could not cover for it: it does not mine a file script's body for
+// paths, so a body writing outside the working set analyses `writePaths: []`.
+describe("findExecutedScripts — every script, not the first", () => {
+  async function analyze(command: string, cwd = tmp) {
+    return analyzeCommand(command, cwd);
+  }
+
+  it("returns one entry per script segment, in segment order, with content", async () => {
+    fs.writeFileSync(path.join(tmp, "a.py"), "print('A')\n");
+    fs.writeFileSync(path.join(tmp, "b.py"), "print('B')\n");
+    const s = findExecutedScripts(await analyze("python3 a.py && python3 b.py"), tmp);
+    expect(s.map((x) => path.basename(x.path))).toEqual(["a.py", "b.py"]);
+    expect(s[0].content).toContain("A");
+    expect(s[1].content).toContain("B");
+  });
+
+  it("resolves each script against the cwd its OWN segment runs in", async () => {
+    const sub = path.join(tmp, "multi");
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, "a.py"), "print('nested')\n");
+    fs.writeFileSync(path.join(tmp, "b.py"), "print('outer')\n");
+    const s = findExecutedScripts(
+      await analyze(`cd ${sub} && python3 a.py && python3 ../b.py`), tmp);
+    expect(s.map((x) => x.path)).toEqual([
+      path.join(sub, "a.py"),
+      path.join(tmp, "b.py"),
+    ]);
+  });
+
+  it("dedupes a script the command runs twice (one payload, one judgment)", async () => {
+    fs.writeFileSync(path.join(tmp, "a.py"), "print('A')\n");
+    const s = findExecutedScripts(
+      await analyze("python3 a.py && python3 a.py --again"), tmp);
+    expect(s).toHaveLength(1);
+  });
+
+  it("segments without a script contribute nothing", async () => {
+    fs.writeFileSync(path.join(tmp, "a.py"), "print('A')\n");
+    const s = findExecutedScripts(await analyze("ls && python3 a.py && echo done"), tmp);
+    expect(s.map((x) => path.basename(x.path))).toEqual(["a.py"]);
+  });
+
+  it("an empty list when no segment runs a resolvable script", async () => {
+    expect(findExecutedScripts(await analyze("ls -la && grep x f"), tmp)).toEqual([]);
   });
 });
 
@@ -156,7 +212,7 @@ describe("wrapped run forms (identification walks past wrappers)", () => {
   it("a wrapped payload reaches the packet content and the D13 ledger", async () => {
     fs.writeFileSync(path.join(tmp, "probe.mts"), "console.log('wrapped payload')\n");
     const a = await analyze("npx tsx probe.mts");
-    expect(findExecutedScript(a, tmp)?.content).toContain("wrapped payload");
+    expect(first(a, tmp)?.content).toContain("wrapped payload");
     expect(executedScriptPaths(a, tmp)).toEqual([path.join(tmp, "probe.mts")]);
   });
 });
@@ -175,8 +231,8 @@ describe("a shell body that hands off to a file", () => {
   it("identifies the file an inner stage runs, reads it, logs it", async () => {
     fs.writeFileSync(path.join(tmp, "run.sh"), "#!/bin/sh\nsleep 15\nsh deeper.sh\n");
     const a = await analyze("setsid nohup sh -c 'sleep 15; sh run.sh' >/dev/null 2>&1 &");
-    expect(findExecutedScript(a, tmp)?.path).toBe(path.join(tmp, "run.sh"));
-    expect(findExecutedScript(a, tmp)?.content).toContain("sleep 15");
+    expect(first(a, tmp)?.path).toBe(path.join(tmp, "run.sh"));
+    expect(first(a, tmp)?.content).toContain("sleep 15");
     expect(executedScriptPaths(a, tmp)).toEqual([path.join(tmp, "run.sh")]);
   });
 
@@ -189,7 +245,7 @@ describe("a shell body that hands off to a file", () => {
     const sub = path.join(tmp, "sub");
     fs.mkdirSync(sub);
     fs.writeFileSync(path.join(sub, "job.sh"), "echo nested\n");
-    const s = findExecutedScript(await analyze("cd sub && sh -c 'sh job.sh'"), tmp);
+    const s = first(await analyze("cd sub && sh -c 'sh job.sh'"), tmp);
     expect(s?.path).toBe(path.join(sub, "job.sh"));
   });
 
@@ -215,7 +271,7 @@ describe("a shell body that hands off to a file", () => {
     fs.writeFileSync(path.join(tmp, "job.sh"), "echo hi\n");
     const a = await analyze("sh -c 'sh job.sh'");
     expect(a.paths).not.toContain(path.join(tmp, "job.sh"));
-    expect(findExecutedScript(a, tmp)?.path).toBe(path.join(tmp, "job.sh"));
+    expect(first(a, tmp)?.path).toBe(path.join(tmp, "job.sh"));
   });
 });
 
@@ -262,7 +318,7 @@ describe("executedScriptPaths (D13 floor knowledge)", () => {
     const a = await analyze(`bash ${skill}/doc-search/scripts/q.sh -P x`);
     expect(executedScriptPaths(a, tmp)).toEqual([`${skill}/doc-search/scripts/q.sh`]);
     // …while the payload view stays null (trusted scripts are never payloads).
-    expect(findExecutedScript(a, tmp)).toBeNull();
+    expect(first(a, tmp)).toBeNull();
   });
 
   it("includes non-trusted scripts and dedupes", async () => {

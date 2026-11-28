@@ -43,8 +43,9 @@ export interface JudgmentBashInput {
   paths?: string[];
   /** Paths outside cwd AND outside session-allowed dirs. */
   outsidePaths?: string[];
-  /** Untrusted local script the command executes, if any. */
-  script?: JudgmentScript | null;
+  /** Untrusted local scripts the command executes, in segment order (D32:
+   *  every script, not the first — a `&&` chain runs them all). */
+  scripts?: JudgmentScript[];
   /** Files this command copies or moves into place, already read from disk by
    *  the caller (D26): their content is the operation's payload, and a judge
    *  that never saw it could not verify the copy. Null/absent when the command
@@ -380,21 +381,25 @@ function buildBashPacket(input: JudgmentBashInput, budget?: PacketBudget): strin
   if (moved) parts.push(moved, "");
 
   // ── Script payload (untrusted, fenced, FULL — D11) ──
-  if (input.script) {
-    const { content } = input.script;
+  // Every script the command executes, one section each (D32): the budget is
+  // shared, so a second script is what gets withheld when they do not all fit
+  // — never the one the judge would otherwise have read first.
+  for (const [i, script] of (input.scripts ?? []).entries()) {
+    const { content } = script;
+    const name = (input.scripts!.length > 1 ? `Script ${i + 1}/${input.scripts!.length}` : "Script");
     const held = withhold(left, content);
     if (held) {
-      parts.push(`## Script: ${input.script.path} — ${held}`, "");
+      parts.push(`## ${name}: ${script.path} — ${held}`, "");
     } else {
       const fence = fenceFor(content);
       // The heading names the trust state honestly. A script under the
       // operator's trusted scripts dir is not an unknown file — its INVOCATION
       // just lost trust (an unallowlisted dependency, a non-transparent
       // wrapper), and "(untrusted)" overstated that as if the file were foreign.
-      const trustNote = isTrustedScriptPath(input.script.path)
+      const trustNote = isTrustedScriptPath(script.path)
         ? "operator's trusted scripts dir — this invocation is not trusted"
         : "untrusted";
-      parts.push(`## Script: ${input.script.path} (${trustNote})`, fence, content, fence, "");
+      parts.push(`## ${name}: ${script.path} (${trustNote})`, fence, content, fence, "");
     }
   }
 
