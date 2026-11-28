@@ -170,6 +170,23 @@ describe("trackEffectiveCwd", () => {
     ).toEqual([BASE, null, canon("/var"), canon("/tmp")]);
   });
 
+  it("a bare `|| exit` branch: the branch itself stays unknown, later segments keep the base", () => {
+    // `exit` kills the shell, so a segment after it can only be reached when
+    // the left side succeeded. The branch segment itself runs only on the
+    // failure path, where the cwd is wherever the statement left it.
+    expect(
+      trackEffectiveCwd([seg("cd /tmp"), { ...seg("exit 1"), precedingOp: "||" }, { ...seg("cat f"), precedingOp: ";" }], BASE),
+    ).toEqual([BASE, null, canon("/tmp")]);
+    // A pipeline stage `exit` leaves its own subshell, not the shell → frozen.
+    expect(
+      trackEffectiveCwd([seg("cd /tmp"), { ...seg("exit 1 | cat", ["|"]), precedingOp: "||" }, { ...seg("cat f"), precedingOp: ";" }], BASE),
+    ).toEqual([BASE, null, null]);
+    // Backgrounded branch: the outer shell continues untouched whatever happens.
+    expect(
+      trackEffectiveCwd([seg("cd /tmp"), { ...seg("exit 1"), precedingOp: "||", backgrounded: true }, { ...seg("cat f"), precedingOp: ";" }], BASE),
+    ).toEqual([BASE, null, null]);
+  });
+
   it("backgrounded segments do not change the base (subshell cwd doesn't persist)", () => {
     expect(
       trackEffectiveCwd([{ ...seg("cd /tmp"), backgrounded: true }, { ...seg("ls"), precedingOp: "&" }], BASE),
@@ -586,7 +603,26 @@ describe("a $VAR cd target the same command assigns", () => {
       `V=${T}; if true; then V=${SUB}; fi; cd $V; cat f`, // the branch arm may not have run: two candidates
       `V=${T}; for i in 1; do V=${SUB}; done; cd $V; cat f`, // assigned in a loop body
       `B=${T}; A=$B; ( B=${SUB}; cd $A; cat f )`, // the VALUE CHAIN is rewritten inside the subshell
-      `C=${T}; cd "$C" || exit 1; cat f`, // the `||` rule, not the fold: `cd /abs || exit 1` is unbounded too
+    ]) {
+      expect(await afterCd(cmd), cmd).toBeNull();
+    }
+  });
+
+  it("a terminating `|| exit` branch keeps the base for the segments after it", async () => {
+    // Reaching anything after `cd X || exit 1` proves the cd ran and succeeded
+    // (failure path: the shell is gone), so the base is X exactly.
+    expect(await afterCd(`cd ${T} || exit 1; cat f`)).toBe(canon(T));
+    expect(await afterCd(`V=${T}; cd "$V" || exit 1; cat f`)).toBe(canon(T)); // the 4.5.0 fold + this rule
+    expect(await afterCd(`cd ${T} || exit; cat f`)).toBe(canon(T));
+    expect(await afterCd(`cd ${T} || exit $?; cat f`)).toBe(canon(T));
+    expect(await afterCd(`cd ${T} || exit 1; rm -rf sub`)).toBe(canon(T));
+    // Anything else on the branch — the base is branch-dependent again.
+    for (const cmd of [
+      `cd ${T} || exit 1 | cat; cat f`, // a pipeline stage exits a SUBSHELL, the shell continues
+      `cd ${T} || exit 1 > /dev/null; cat f`, // not a bare verb: stay conservative
+      `cd ${T} || exit "$(id)"; cat f`,
+      `cd ${T} || return 1; cat f`, // bash errors and CONTINUES in the gated form — see isShellExit
+      `cd ${T} || echo nope; cat f`,
     ]) {
       expect(await afterCd(cmd), cmd).toBeNull();
     }

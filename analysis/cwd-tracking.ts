@@ -381,7 +381,11 @@ export function cdBaseBounds(
  * Transitions (per segment, at its depth):
  *   • precedingOp `||`     → unknown BEFORE recording — the branch segment's
  *     own runtime cwd is unresolvable (the left side may or may not have run,
- *     and a left cd may or may not have succeeded)
+ *     and a left cd may or may not have succeeded). EXCEPT a bare `exit`
+ *     branch (isShellExit): the shell dies there, so a segment after it proves
+ *     the branch was not taken and the left side succeeded — the pre-branch
+ *     base is restored for everything after (the branch segment itself still
+ *     resolves against the unknown base)
  *   • backgrounded segment → no change (subshell cd doesn't persist)
  *   • resolvable cd        → thread (absolute literal recovers an unknown base)
  *   • non-literal cd       → unknown (sticky until an absolute literal cd)
@@ -423,8 +427,12 @@ export function trackEffectiveCwd(
     // branch-dependent (unknown) only if a cd earlier in the statement could
     // have changed the base. No cd / provably-failed cd → the tracked base
     // holds (the statement's runtime cwd is exactly the tracked one).
-    if (seg.precedingOp === "||" && bases[depth] !== stmtStarts[depth]) bases[depth] = null;
+    const preBase = bases[depth];
+    const terminated = seg.precedingOp === "||" && preBase !== stmtStarts[depth] && isShellExit(seg);
+    if (seg.precedingOp === "||" && preBase !== stmtStarts[depth]) bases[depth] = null;
     result.push(bases[depth]);
+    // Backgrounded branch → its own subshell exits, the outer base is untouched
+    // (and nothing was proven about the left side): no restore.
     if (seg.backgrounded) continue;
     const r = resolveCdTarget(seg, bases[depth], homeFixed, binds ? { segments, idx, ...binds } : undefined);
     if (r.kind === "thread") {
@@ -443,8 +451,26 @@ export function trackEffectiveCwd(
         }
       }
     } else if (r.kind === "unknown") bases[depth] = null;
+    if (terminated) bases[depth] = preBase;
   }
   return result;
+}
+
+/**
+ * A segment that is exactly a shell `exit` (`exit`, `exit 1`, `exit $?`) and
+ * nothing else — no pipe, redirect, substitution, quoting or compound, so it
+ * terminates the shell where it runs and carries no operands of its own.
+ *
+ * `return` is deliberately NOT included even though it also ends a sourced
+ * script: in the form halter gates — `bash -c "…"` / `bash script.sh`, a fresh
+ * non-sourced shell — `return` at top level is an error, and bash CONTINUES
+ * with the original cwd (measured: `bash -c 'cd /nope || return; echo REACHED
+ * $PWD'` prints `REACHED /tmp`, status 0). Recovering the cd base after a
+ * `return` branch would be unsound there, and whether the script is sourced is
+ * not knowable statically.
+ */
+function isShellExit(seg: BashSegment): boolean {
+  return /^exit(\s+[-\w$?]+)?$/.test(seg.text.trim());
 }
 
 /**
