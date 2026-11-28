@@ -68,13 +68,19 @@ export interface OpaqueResolution {
   unresolved: UnresolvedRef[];
 }
 
-/** What a value expression stands for. */
-type SubResult = { kind: "literal"; value: string } | { kind: "cwdLocal" } | null;
+/** What a value expression stands for. `globCollapsed` marks a literal that
+ *  was a glob value bounded to its directory prefix — the prefix contains the
+ *  matches, it is not the matched location itself (a cd target may not use it:
+ *  see strictLiteral). */
+type SubResult =
+  | { kind: "literal"; value: string; globCollapsed?: true }
+  | { kind: "cwdLocal" }
+  | null;
 
 /** Static $HOME for this command, or null when the command reassigns HOME in
  *  a position the resolver cannot see (env prefix, `unset HOME`). A HOME the
  *  resolver DOES see (a standalone assignment) wins over it — see resolveRef. */
-type HomeStatic = string | null;
+export type HomeStatic = string | null;
 
 /** Strictly unbounded value characters: a leftover $ expansion, a backtick
  *  substitution, or brace expansion (several names, one value). */
@@ -178,7 +184,7 @@ function resolveValue(raw: string, depth: number, assignments: Map<string, strin
   if (sq) {
     if (UNRESOLVED_RE.test(val)) return null;
     if (GLOB_TAIL_RE.test(val)) {
-      return { kind: "literal", value: expandTilde(globBaseDir(val)) };
+      return { kind: "literal", value: expandTilde(globBaseDir(val)), globCollapsed: true };
     }
     return { kind: "literal", value: expandTilde(val) };
   }
@@ -195,9 +201,13 @@ function resolveValue(raw: string, depth: number, assignments: Map<string, strin
   // the directory IS the location (the 2026-08-31 log case: the `*` in the
   // token's own tail used to void the whole binding).
   if (GLOB_TAIL_RE.test(sub.value)) {
-    return { kind: "literal", value: expandTilde(globBaseDir(sub.value)) };
+    return { kind: "literal", value: expandTilde(globBaseDir(sub.value)), globCollapsed: true };
   }
-  return { kind: "literal", value: expandTilde(sub.value) };
+  // The flag also travels through a substitution that swallowed the glob
+  // (`S='/etc/*'; T=$S`), or a caller that distinguishes the two (strictLiteral)
+  // would see a bare literal where a candidate set stands.
+  const value = expandTilde(sub.value);
+  return sub.globCollapsed ? { kind: "literal", value, globCollapsed: true } : { kind: "literal", value };
 }
 
 /** Substitute every `$NAME` / `${NAME…}` reference in `v`; null if any
@@ -206,6 +216,9 @@ function resolveValue(raw: string, depth: number, assignments: Map<string, strin
 function substitute(v: string, assignments: Map<string, string[]>, depth: number, homeStatic: HomeStatic): SubResult {
   if (depth > 4) return null;
   let out = "";
+  // A value that was itself a glob bounded to its directory: the flag has to
+  // survive the substitution, or `S='/etc/*'; cd $S` reads as a plain literal.
+  let collapsed = false;
   let i = 0;
   while (i < v.length) {
     if (v[i] !== "$") {
@@ -222,6 +235,7 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
         if (out !== "" || expr.end !== v.length) return null;
         return r;
       }
+      if (r.globCollapsed) collapsed = true;
       out += r.value;
       i = expr.end;
       continue;
@@ -249,10 +263,11 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
       if (out !== "" || i + 1 + m[0].length !== v.length) return null;
       return r;
     }
+    if (r.globCollapsed) collapsed = true;
     out += r.value;
     i += 1 + m[0].length;
   }
-  return { kind: "literal", value: out };
+  return collapsed ? { kind: "literal", value: out, globCollapsed: true } : { kind: "literal", value: out };
 }
 
 /**
@@ -262,7 +277,7 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
  * segment (the fork point) — assignments inside the subshell are local to
  * the child and never visible (from inside or out).
  */
-function visibleAssignments(
+export function visibleAssignments(
   segments: BashSegment[],
   refIdx: number,
   assignments: ShellAssignment[],
@@ -282,6 +297,26 @@ function visibleAssignments(
     m.set(a.name, prev);
   }
   return m;
+}
+
+/**
+ * The one literal a value expression stands for, without the glob bound:
+ * strictLiteral is for locations where a glob is NOT a location — a `cd` whose
+ * target expands to several matches fails (`cd: too many arguments`) and leaves
+ * the cwd alone, so its directory prefix is not where the shell ended up. Also
+ * refuses a command substitution in the expression itself (resolveValue already
+ * refuses one as a whole value).
+ */
+export function strictLiteral(
+  raw: string,
+  visible: Map<string, string[]>,
+  homeStatic: HomeStatic,
+): string | null {
+  if (/[*?[\]]/.test(raw) || raw.includes("$(") || raw.includes("`")) return null;
+  const sub = resolveValue(raw, 0, visible, homeStatic);
+  if (sub === null || sub.kind !== "literal" || sub.globCollapsed) return null;
+  if (/[*?[\]]/.test(sub.value)) return null;
+  return sub.value;
 }
 
 type OneRef =

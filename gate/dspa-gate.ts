@@ -1339,7 +1339,7 @@ export async function checkDspaGate(
   // locations stop (naming the dir for a one-time grant); unprovable
   // locations stop too — as typed MISS facts, which the fall-through's
   // intent pass may clear (3.40.0, docs/dspa-intent-floor.md §3).
-  const bounds = cdBaseBounds(analysis.parsedSegments, pd.cwd, analysis.assignments);
+  const bounds = cdBaseBounds(analysis.parsedSegments, pd.cwd, analysis.assignments, pd.command);
   const resolvedOutside: string[] = [];
   const confirmedOutside: Array<{ token: string; dirs: string[] }> = [];
   // Each unbound opaque ref contributes TWO entries: the raw reference text

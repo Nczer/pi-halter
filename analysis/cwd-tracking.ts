@@ -9,7 +9,7 @@ import { pathAwareCommands, SCRIPT_INTERPRETERS, SHELL_INTERPRETERS, codeBodiesW
 import { writeOperandIndices } from "./write-roles";
 import { hasRuntimeExpansionText, nonFileArgIndices, type BashSegment } from "./bash-parser";
 import { resolveDelegatedTokens } from "./wrapper-unwrap";
-import type { ShellAssignment } from "./var-resolution";
+import { visibleAssignments, strictLiteral, type HomeStatic, type ShellAssignment } from "./var-resolution";
 
 // ── cwd tracking across `cd` ───────────────────────────────────────────────
 //
@@ -86,6 +86,115 @@ function hasSubstitutedCdTarget(text: string): boolean {
 }
 
 /**
+ * The assignment dataflow needed to bind a `$VAR` cd target: the command's
+ * segments, the index of the cd segment inside them, the assignments the
+ * parser recorded, and the command's own text.
+ *
+ * `commandText` is required because the writers that make an assignment
+ * untrustworthy do not live in segments: `S+=/x` is a statement the parser
+ * records nowhere, and a `for S in …` header binds the name while only the
+ * loop BODY becomes segments. The scan reads the whole command instead.
+ */
+export interface CdStatics {
+  segments: BashSegment[];
+  idx: number;
+  assignments?: ShellAssignment[];
+  commandText: string;
+}
+
+/**
+ * True when the command can put a different value into `name` than the one
+ * the assignment dataflow recorded: `unset` / `read` / `readarray` / `mapfile`
+ * write or wipe it, a bare `local` / `declare` / `typeset` re-declares it
+ * (empty at the top level), a `for` / `select` header binds it, `printf -v`
+ * writes it, `(( NAME=… ))` / `NAME++` / `NAME+=` change it in forms the
+ * parser does not record, and `eval` may assign anything.
+ *
+ * Same writer list as the loop-cd binding's guard (bash-parser
+ * loopVarReassigned) minus the plain `NAME=`, which IS recorded. Positions,
+ * quoting and order are not analysed: a writer ANYWHERE in the command voids
+ * the binding for that name. Over-approximation is the cheap direction — it
+ * costs one prompt, where a stale value silently re-bases every later path
+ * onto a directory the shell already left.
+ */
+function dynamicallyWritten(name: string, commandText: string): boolean {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:^|[;&|\\n(\\s])${esc}\\+=` + // augmented assignment
+    `|\\b${esc}(?:\\+\\+|--)` + // arithmetic increment
+    `|\\(\\(\\s*${esc}\\s*[=!+*/%&|^]` + // (( NAME=… ))
+    `|\\b(?:for|select)\\s+${esc}\\s+in\\b` + // loop header binds the name
+    `|\\b(?:unset|read|readarray|mapfile)\\b[^;|\\n]*\\b${esc}\\b` + // input into the name
+    `|\\b(?:local|declare|typeset)\\b[^;|\\n]*\\b${esc}\\b(?![=\\w])` + // bare re-declaration
+    `|\\s-{1,2}[A-Za-z]*v\\s+${esc}\\b` + // printf -v NAME
+    `|\\beval\\b`, // its payload assigns anything
+  ).test(commandText);
+}
+
+/** Every name an expression references, transitively through the values it
+ *  binds to (`cd $A` with `A=$B` reaches both). Values are followed only as far
+ *  as the resolver itself would, because `visible` is its value source. */
+function referencedNames(raw: string, visible: Map<string, string[]>, cap = 32): Set<string> {
+  const found = new Set<string>();
+  const queue = [raw];
+  while (queue.length > 0) {
+    for (const m of queue.shift()!.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const name = m[1];
+      if (found.has(name)) continue;
+      found.add(name);
+      if (found.size > cap) return found;
+      for (const v of visible.get(name) ?? []) queue.push(v);
+    }
+  }
+  return found;
+}
+
+/** The literal a `$VAR`-style cd target stands for, from the assignments
+ *  visible to this segment (`S=/abs; cd $S` → `/abs`). Null unless the recorded
+ *  value is one the shell cannot change before the cd runs. The guards:
+ *  • dynamicallyWritten — a writer the records do not model (unset / read /
+ *    mapfile, a for/select header, printf -v, a bare local/declare, `+=`,
+ *    `(( NAME= ))`, `++`, `eval`);
+ *  • a recorded write to the name that the visibility bound filters out is
+ *    impossible to detect (the parser does not record subshell-local `V=` at
+ *    all), so the guard is the text count instead: every `NAME=` shape in the
+ *    command must be covered by the records — an uncovered one (a subshell, an
+ *    if/then arm, a loop body) means whatever is visible may be stale;
+ *  • an assignment SHAPE in the text the records do not cover — the parser
+ *    records statement-position depth-0 assignments only, so a `V=` in an
+ *    if/then arm or a loop body changes the value invisibly;
+ *  • an array assignment (`$S` is then its FIRST element, not the text);
+ *  • several visible values for one name, a glob, or a command substitution —
+ *    strictLiteral refuses those itself. */
+function cdLiteralTarget(target: string, statics: CdStatics, homeFixed: boolean): string | null {
+  const { segments, idx, assignments, commandText } = statics;
+  if (!assignments || assignments.length === 0) return null;
+  const visible = visibleAssignments(segments, idx, assignments);
+  for (const name of referencedNames(target, visible)) {
+    if (dynamicallyWritten(name, commandText)) return null;
+    // The records must cover EVERY assignment shape in the command text. The
+    // parser records statement-position depth-0 assignments only, so a `V=` in
+    // a ( ) subshell, an if/then arm or a loop body changes the value with no
+    // record at all (`V=/x; ( V=/etc; cd $V )` would cd to /x); an env-prefix
+    // `V=x cmd` counts on the text side and never in the records — a rarer
+    // shape, and it costs one prompt. A later top-level `V=` IS recorded, so
+    // the count stays even and the cd keeps its binding.
+    const recs = assignments.reduce((n, a) => n + (a.name === name ? 1 : 0), 0);
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const textWrites = (commandText.match(new RegExp(`(?:^|[;&|()\\s])${esc}=`, "g")) ?? []).length;
+    if (recs < textWrites) return null;
+    // `S=(a b)` is recorded with the parenthesized text; `$S` expands to the
+    // first element, so the recorded text is not the value.
+    if ((visible.get(name) ?? []).some((v) => v.trimStart().startsWith("("))) return null;
+  }
+  // The closed-set $HOME inside a VALUE follows the same rule as the target
+  // text: off when the command reassigns HOME (homeReassigned covers the
+  // assignments and env prefixes; an `unset HOME` is caught by the scan above).
+  const homeStatic: HomeStatic = homeFixed ? null : os.homedir();
+  return strictLiteral(target, visible, homeStatic);
+}
+
+/**
  * Resolve the target directory of a `cd` segment relative to the current base.
  * `cwd === null` means the base is already unknown (relative targets stay
  * unknown; absolute literals recover).
@@ -94,6 +203,7 @@ export function resolveCdTarget(
   seg: BashSegment,
   cwd: CwdBase,
   homeFixed = false,
+  statics?: CdStatics,
 ): CdResolution {
   // Pipeline stages and subshells run in a subshell — their cd does not
   // persist into subsequent segments. A substitution in the TARGET is not that
@@ -175,9 +285,17 @@ export function resolveCdTarget(
   // Closed-set $HOME / ${HOME} expand statically whatever the base is (the
   // same closed set the parser applies to path tokens, see path-util). Off
   // when the command reassigns HOME — the expansion is then a guess.
-  const homeTarget = homeFixed ? target : expandHomeToken(target);
-  // Globs, $VAR / $(…) / backtick expansions can't be resolved at gate time.
-  if (/[?*[\]$`]/.test(homeTarget)) return { kind: "unknown" };
+  let homeTarget = homeFixed ? target : expandHomeToken(target);
+  // Globs, $VAR / $(…) / backtick expansions can't be resolved at gate time —
+  // except a name THIS command assigned a definite value to (`S=/abs; cd $S`),
+  // which the assignment dataflow binds (cdLiteralTarget). A bound target goes
+  // through everything an absolute literal did: stat + realpath, so a directory
+  // that does not exist still reports the runtime cd failure as `unchanged`.
+  if (/[?[\]$`*]/.test(homeTarget)) {
+    const lit = statics ? cdLiteralTarget(homeTarget, statics, homeFixed) : null;
+    if (lit === null) return { kind: "unknown" };
+    homeTarget = lit;
+  }
 
   const expanded = expandTilde(homeTarget);
   // Relative literal on an unknown base: runtime dir is <unknown>/<rel>.
@@ -222,7 +340,8 @@ export function resolveCdTarget(
  * over-cap matches). One such cd also ends the single-base threading below —
  * the base is now the SET, so a later RELATIVE literal cd (`cd sub`, relative to
  * WHICH candidate?) falls into the ordinary unknown → unbounded branch, and
- * only an absolute literal cd recovers a definite base.
+ * only an absolute literal cd (or a `$VAR` cd bound to one — see CdStatics)
+ * recovers a definite base.
  *
  * Only persistent top-level cds participate: a ( ) subshell's cd dies with
  * the child, a pipeline stage's cd runs in a subshell, a backgrounded cd is
@@ -233,15 +352,20 @@ export function cdBaseBounds(
   segments: BashSegment[],
   sessionCwd: string,
   assignments?: ShellAssignment[],
+  commandText?: string,
 ): { unbounded: boolean; candidates: string[] } {
   const candidates: string[] = [sessionCwd];
   let base: CwdBase = sessionCwd;
   let unbounded = false;
   const homeFixed = homeReassigned(segments, assignments);
-  for (const seg of segments) {
+  // Without the command text the writers scan has nothing to read, so a
+  // `$VAR` target cannot be trusted — no statics means no binding.
+  const binds = assignments && assignments.length > 0 && commandText ? { assignments, commandText } : null;
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx]!;
     if ((seg.subshellDepth ?? 0) !== 0 || seg.backgrounded) continue;
     if (unbounded) continue;
-    const r = resolveCdTarget(seg, base, homeFixed);
+    const r = resolveCdTarget(seg, base, homeFixed, binds ? { segments, idx, ...binds } : undefined);
     if (r.kind === "unknown") {
       if (r.candidates && r.candidates.length > 0) {
         for (const c of r.candidates) if (!candidates.includes(c)) candidates.push(c);
@@ -287,6 +411,7 @@ export function trackEffectiveCwd(
   segments: BashSegment[],
   baseCwd: string,
   assignments?: ShellAssignment[],
+  commandText?: string,
 ): CwdBase[] {
   const result: CwdBase[] = [];
   const bases: CwdBase[] = [resolvePathReal(expandTilde(baseCwd), "/")];
@@ -295,8 +420,12 @@ export function trackEffectiveCwd(
   // Distinct conditional-branch cd targets since the last definite cd, per depth.
   const branchCds: Set<string>[] = [new Set()];
   const homeFixed = homeReassigned(segments, assignments);
+  // Same rule as cdBaseBounds: no command text → the writers scan cannot run →
+  // a `$VAR` cd target stays unknown.
+  const binds = assignments && assignments.length > 0 && commandText ? { assignments, commandText } : null;
   let depth = 0;
-  for (const seg of segments) {
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx]!;
     const d = seg.subshellDepth ?? 0;
     // Subshells open/close in document (DFS) order and a segment only exists
     // if every enclosing node produced it, so depth changes are well-formed.
@@ -310,7 +439,7 @@ export function trackEffectiveCwd(
     if (seg.precedingOp === "||" && bases[depth] !== stmtStarts[depth]) bases[depth] = null;
     result.push(bases[depth]);
     if (seg.backgrounded) continue;
-    const r = resolveCdTarget(seg, bases[depth], homeFixed);
+    const r = resolveCdTarget(seg, bases[depth], homeFixed, binds ? { segments, idx, ...binds } : undefined);
     if (r.kind === "thread") {
       // A branch-dependent cd may not have run: it threads only over a base
       // that was already known, and never recovers an unknown one (the

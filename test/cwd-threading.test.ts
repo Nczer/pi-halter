@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import {
   trackEffectiveCwd,
+  cdBaseBounds,
   reResolveCwdDependentParts,
   baseWriteAccess,
   baseAccessPath,
@@ -269,15 +270,29 @@ describe("closed-set $HOME in cd targets (the <unresolved-cwd> regression)", () 
   }, 15000);
 
   it("a HOME-reassigning command still lands on the marker (guard holds)", async () => {
+    // Only the forms whose value the dataflow cannot see: an env prefix is
+    // scoped to one command (never recorded), $HOMEDIR is not an assignment.
+    // A HOME the command DOES assign is a known value — pinned below.
     for (const cmd of [
-      "export HOME=/tmp; cd $HOME && ls",
       "HOME=/tmp cd $HOME && ls",
-      "declare -x HOME=/tmp; cd $HOME && ls",
       "cd $HOMEDIR && ls",
     ]) {
       const od = await dirs(cmd);
       expect(od, cmd).toContain(UNKNOWN_CWD_MARKER);
       expect(od, cmd).not.toContain(HOME);
+    }
+  }, 15000);
+
+  it("a HOME the command assigns is the value the cd takes (never the real home)", async () => {
+    for (const cmd of [
+      "export HOME=/tmp; cd $HOME && ls",
+      "declare -x HOME=/tmp; cd $HOME && ls",
+      "HOME=/tmp; cd $HOME && ls",
+    ]) {
+      const a = await analyzeCommand(cmd, CWD);
+      expect(a.paths, cmd).toContain(canon("/tmp"));
+      expect(a.paths, cmd).not.toContain(HOME);
+      expect(a.paths, cmd).not.toContain(UNKNOWN_CWD_MARKER);
     }
   }, 15000);
 
@@ -490,6 +505,119 @@ describe("cd threading integration (analyzeCommand)", () => {
   );
 });
 
+describe("a $VAR cd target the same command assigns", () => {
+  let T: string;
+  let SUB: string;
+
+  beforeAll(() => {
+    T = path.join(CWD, "bound-target");
+    fs.mkdirSync(T, { recursive: true });
+    SUB = path.join(T, "sub");
+    fs.mkdirSync(SUB);
+  });
+
+  /** The effective cwd of the command's LAST segment (it always follows the
+   *  cd under test, so it shows what that cd did to the base). */
+  async function afterCd(cmd: string): Promise<string | null> {
+    const { parseCommand } = await import("../analysis/bash-parser");
+    const p = await parseCommand(cmd, CWD);
+    const cwds = trackEffectiveCwd(p.segments, CWD, p.assignments, cmd);
+    const last = cwds[cwds.length - 1] ?? null;
+    return last === null ? null : canon(last);
+  }
+
+  it("binds the assignment: $V, \"$V\", ${V}, a composed and a relative target", async () => {
+    expect(await afterCd(`V=${T}; cd $V; cat f`)).toBe(canon(T));
+    expect(await afterCd(`V="${T}"; cd "$V"; cat f`)).toBe(canon(T));
+    expect(await afterCd(`V=${T}; cd \${V}; cat f`)).toBe(canon(T));
+    expect(await afterCd(`V=${T}; cd $V/sub; cat f`)).toBe(canon(SUB));
+    expect(await afterCd(`V=${T}/; cd $V; cat f`)).toBe(canon(T));
+    expect(await afterCd(`export V=${T}; cd $V; cat f`)).toBe(canon(T));
+    // A relative value threads against the base the cd starts from, exactly as
+    // a relative literal cd does.
+    expect(await afterCd(`cd ${T}; V=sub; cd $V; cat f`)).toBe(canon(SUB));
+    // $HOME inside the VALUE follows the closed set.
+    expect(await afterCd(`V=$HOME; cd $V; cat f`)).toBe(canon(HOME));
+    // A ( ) subshell inherits the assignment made before the fork.
+    expect(await afterCd(`V=${T}; ( cd $V; cat f )`)).toBe(canon(T));
+    // A conditional-branch cd threads over a base that was already known.
+    expect(await afterCd(`V=${T}; if true; then cd $V; fi; cat f`)).toBe(canon(T));
+    // Transitive value chain: the target names A, whose value names B.
+    expect(await afterCd(`B=${T}; A=$B; cd $A; cat f`)).toBe(canon(T));
+    // A write AFTER the cd cannot have changed it — both forms are recorded.
+    expect(await afterCd(`V=${T}; cd $V; V=${SUB}; cat f`)).toBe(canon(T));
+  });
+
+  it("keeps the cd's own failure semantics after the substitution", async () => {
+    // bash fails the cd → the base is the pre-cd directory, not the target.
+    expect(await afterCd(`V=${T}/nope-xyz-9; cd $V; cat f`)).toBe(canon(CWD));
+    const link = path.join(CWD, "bound-link");
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(T, link);
+    expect(await afterCd(`V=${link}; cd $V; cat f`)).toBe(canon(T));
+  });
+
+  it("stays unknown whenever anything can change the value before the cd runs", async () => {
+    for (const cmd of [
+      `V=${T}; V=${SUB}; cd $V; cat f`, // assigned twice — which one ran?
+      `V=${T}; unset V; cd $V; cat f`,
+      `V=${T}; read V; cd $V; cat f`,
+      `V=${T}; for V in a b; do echo $V; done; cd $V; cat f`, // the loop header binds V
+      `V=${T}; while read V; do echo $V; done; cd $V; cat f`,
+      `V=${T}; V+=/sub; cd $V; cat f`, // augmented: no form records it
+      `V=${T}; (( V = 1 )); cd $V; cat f`,
+      `V=${T}; declare V; cd $V; cat f`, // a bare re-declaration empties it
+      `V=(a b); cd $V; cat f`, // $V is the first ELEMENT, not the text
+      `V=${T}; eval 'V=/etc'; cd $V; cat f`,
+      `V=${T}; printf -v V %s /etc; cd $V; cat f`,
+      `cd $V; V=${T}; cat f`, // the cd precedes the assignment
+      `V=${T}; cd $V\${OTHER}; cat f`, // composed with a reference that is not bound
+      `V=${T}; ( V=${SUB}; cd $V; cat f )`, // assigned INSIDE the subshell: the records cannot see it
+      `V=${T}; if true; then V=${SUB}; fi; cd $V; cat f`, // assigned in a branch arm
+      `V=${T}; for i in 1; do V=${SUB}; done; cd $V; cat f`, // assigned in a loop body
+      `B=${T}; A=$B; ( B=${SUB}; cd $A; cat f )`, // the VALUE CHAIN is rewritten inside the subshell
+    ]) {
+      expect(await afterCd(cmd), cmd).toBeNull();
+    }
+  });
+
+  it("a glob or a command substitution stays unknown — a candidate set is not a location", async () => {
+    for (const cmd of [
+      `V=${T}/*; cd $V; cat f`, // the value is a glob: cd may take several args and FAIL
+      `V='${T}/*'; cd $V; cat f`,
+      `V=${T}; cd $V/*; cat f`,
+      `V=$(pwd); cd $V; cat f`,
+      `cd $V; cat f`, // no assignment at all
+      `cd $V/*; cat f`,
+    ]) {
+      expect(await afterCd(cmd), cmd).toBeNull();
+    }
+  });
+
+  it("cdBaseBounds: a bound cd contributes its directory instead of unbounding", async () => {
+    const { parseCommand } = await import("../analysis/bash-parser");
+    const cmd = `V=${T}; cd $V; cat f`;
+    const p = await parseCommand(cmd, CWD);
+    const b = cdBaseBounds(p.segments, CWD, p.assignments, cmd);
+    expect(b.unbounded).toBe(false);
+    expect(b.candidates).toContain(canon(T));
+    // Without the command text the writers scan has nothing to read → no binding.
+    expect(cdBaseBounds(p.segments, CWD, p.assignments).unbounded).toBe(true);
+    // An unbound target keeps the old answer.
+    const free = await parseCommand("cd $V; cat f", CWD);
+    const fb = cdBaseBounds(free.segments, CWD, free.assignments, "cd $V; cat f");
+    expect(fb.unbounded).toBe(true);
+    expect(fb.candidates).toHaveLength(1);
+  });
+
+  it("later paths resolve concretely under the bound base (the user-visible effect)", async () => {
+    const a = await analyzeCommand(`V=${T}; cd $V; cat ./notes.md`, CWD);
+    expect(a.paths).toContain(canon(path.join(T, "notes.md")));
+    expect(a.paths).not.toContain(UNKNOWN_CWD_MARKER);
+    expect(a.paths.some((p) => p.includes(OPAQUE_VAR_DIR))).toBe(false);
+  }, 15000);
+});
+
 describe("unknown-base integration (P1)", () => {
   it(
     "BYPASS: D=/var/tmp && cd $D && cat ./secret.txt prompts (relative after untrackable cd)",
@@ -501,9 +629,17 @@ describe("unknown-base integration (P1)", () => {
   );
 
   it("marks relative tokens under an unknown cwd with the unresolved marker", async () => {
-    const a = await analyzeCommand("D=/var/tmp && cd $D && cat ./secret.txt $PWD/other.txt", CWD);
+    const a = await analyzeCommand("cd $D && cat ./secret.txt $PWD/other.txt", CWD);
     expect(a.paths).toContain(`${UNKNOWN_CWD_MARKER}/secret.txt`);
     expect(a.paths).toContain(`${UNKNOWN_CWD_MARKER}/other.txt`);
+  }, 15000);
+
+  it("a cd whose variable the command assigns is NOT an unknown base", async () => {
+    // The same command gives $D its value, so the runtime directory is known:
+    // the relative token names the real file instead of a marker.
+    const a = await analyzeCommand("D=/var/tmp && cd $D && cat ./secret.txt", CWD);
+    expect(a.paths).toContain(canon("/var/tmp/secret.txt"));
+    expect(a.paths).not.toContain(`${UNKNOWN_CWD_MARKER}/secret.txt`);
   }, 15000);
 
   it("absolute paths are still checked (and trusted) under an unknown base", async () => {
