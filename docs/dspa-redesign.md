@@ -1757,6 +1757,24 @@ forms — the judge is asked about *fit*, never about *whether to trust*.
 `CONTEXT_ALWAYS_STOPS` exemption — "expected to be called 1 times, but got 0
 times"). Suite 4808.
 
+**Amended 2026-11-28 (4.6.0) — `outside-base` is judged again; the rest stay
+bare.** The operator asked for the verdict back on this class after a scratch
+teardown (`rm -rf <dir>` outside base) stopped with `judgeSkipped: "not-run"`
+and rendered only generic flag text — `recursive delete`, `forced delete`, `file
+modification` — which describes the OPERATION, not the target. The question at a
+`rm` outside the base is "which directory is this, and is it what I think it
+is", and that is exactly the answer a stateless stage-1 pass gives and the
+floor's reason never can. Two things did NOT change: the stop still stands (a
+verdict on a scope stop is advice on the prompt, never an auto-allow — V-h
+keeps a bar keyed on blast radius or location the operator's call), and D22's
+stage-2 skip still applies on an approve, so this is ONE extra call per
+outside-base prompt. The 2026-11-27 measurement is not overturned — 27 approve
+/ 36 says the verdict rarely changes the outcome; it says nothing about whether
+the operator reads it, and the bare prompt turned out to leave the operator
+without enough to decide. The classes that remain bare (`delete-scale`,
+`full-fs-scan`, `unverifiable-glob`, `unvetted-option`, `tool-consent`) state a
+SHAPE, not a place; their flags are the whole message.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
