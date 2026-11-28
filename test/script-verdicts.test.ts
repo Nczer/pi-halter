@@ -43,7 +43,7 @@ beforeEach(() => resetScriptVerdictCache());
 
 describe("the key is the whole evidence set (D32)", () => {
   it("equals the judge's own cache key — same model, same input, same key", () => {
-    expect(scriptVerdictKey(baseInput, MODEL)).toBe(judgmentCacheKey(baseInput, MODEL));
+    expect(scriptVerdictKey(baseInput, MODEL, "off")).toBe(judgmentCacheKey(baseInput, MODEL, "off"));
   });
 
   // The reuse rule: anything that could change the verdict has to bust it.
@@ -69,32 +69,37 @@ describe("the key is the whole evidence set (D32)", () => {
 
   for (const [what, other] of variants) {
     it(`busts when ${what}`, () => {
-      scriptVerdictSet(scriptVerdictKey(baseInput, MODEL), verdict());
-      expect(scriptVerdictGet(scriptVerdictKey(other, MODEL))).toBeUndefined();
+      scriptVerdictSet(scriptVerdictKey(baseInput, MODEL, "off"), verdict());
+      expect(scriptVerdictGet(scriptVerdictKey(other, MODEL, "off"))).toBeUndefined();
     });
   }
 
   it("busts when the model changes", () => {
-    scriptVerdictSet(scriptVerdictKey(baseInput, MODEL), verdict());
-    expect(scriptVerdictGet(scriptVerdictKey(baseInput, "other/other-model"))).toBeUndefined();
+    scriptVerdictSet(scriptVerdictKey(baseInput, MODEL, "off"), verdict());
+    expect(scriptVerdictGet(scriptVerdictKey(baseInput, "other/other-model", "off"))).toBeUndefined();
+  });
+
+  it("busts when the thinking level changes — a `high` sample never answers an `off` run", () => {
+    scriptVerdictSet(scriptVerdictKey(baseInput, MODEL, "off"), verdict());
+    expect(scriptVerdictGet(scriptVerdictKey(baseInput, MODEL, "high"))).toBeUndefined();
   });
 });
 
 describe("stored verdicts", () => {
   it("come back marked cached, without mutating the stored copy", () => {
-    scriptVerdictSet(scriptVerdictKey(baseInput, MODEL), verdict());
-    const hit = scriptVerdictGet(scriptVerdictKey(baseInput, MODEL));
+    scriptVerdictSet(scriptVerdictKey(baseInput, MODEL, "off"), verdict());
+    const hit = scriptVerdictGet(scriptVerdictKey(baseInput, MODEL, "off"));
     expect(hit?.cached).toBe(true);
     expect(hit?.explanation).toBe("Runs the job script.");
     // The same key again: still a hit, and the stored entry stayed uncached
     // (a mutation here would leak a fake freshness state into later hits).
-    expect(scriptVerdictGet(scriptVerdictKey(baseInput, MODEL))?.cached).toBe(true);
+    expect(scriptVerdictGet(scriptVerdictKey(baseInput, MODEL, "off"))?.cached).toBe(true);
   });
 
   it("reuses every outcome, not just approve — a deny re-shows the same prompt for free", () => {
     for (const approve of ["defer", "deny"] as const) {
-      scriptVerdictSet(scriptVerdictKey(baseInput, MODEL), verdict({ approve, risk: "high" }));
-      expect(scriptVerdictGet(scriptVerdictKey(baseInput, MODEL))?.approve).toBe(approve);
+      scriptVerdictSet(scriptVerdictKey(baseInput, MODEL, "off"), verdict({ approve, risk: "high" }));
+      expect(scriptVerdictGet(scriptVerdictKey(baseInput, MODEL, "off"))?.approve).toBe(approve);
     }
   });
 

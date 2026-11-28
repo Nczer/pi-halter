@@ -50,9 +50,10 @@ const MAX = 24;
 
 const cache = new Map<string, JudgeResult>();
 
-/** Key for a stage-2 script pass: the model plus the entire evidence set. */
-export function scriptVerdictKey(input: JudgmentInput, modelId: string): string {
-  return judgmentCacheKey(input, modelId);
+/** Key for a stage-2 script pass: the model, the thinking level and the whole
+ *  evidence set — the same bytes as the verdict cache, by construction. */
+export function scriptVerdictKey(input: JudgmentInput, modelId: string, thinking: string): string {
+  return judgmentCacheKey(input, modelId, thinking);
 }
 
 /** The stored verdict, marked `cached` so the UI and the ledger say so. */

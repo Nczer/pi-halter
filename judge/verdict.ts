@@ -276,7 +276,7 @@ async function runJudgeStage(
     const scriptKey =
       stage === 2 && dspaMode && !deps.forceFresh &&
       ("scripts" in input ? input.scripts?.length ?? 0 : 0) > 0
-        ? scriptVerdictKey(input, modelStr)
+        ? scriptVerdictKey(input, modelStr, settings.thinking)
         : null;
     const scriptHit = scriptKey ? scriptVerdictGet(scriptKey) : undefined;
     if (scriptHit) {
