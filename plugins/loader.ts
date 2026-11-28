@@ -153,17 +153,9 @@ export type LoadedSlot = { key: string; slot: PluginSlot };
 export function findLoadedSlot(toolName: string): LoadedSlot | undefined {
   const exact = loaded.get(toolName);
   if (exact) return { key: toolName, slot: exact };
-  for (const key of [...loaded.keys()].sort()) {
-    if (!isGlobKey(key)) continue;
-    let matched = false;
-    try {
-      matched = globToRegExp(key).test(toolName);
-    } catch {
-      // Unparseable (only possible for a broken plugin's sniffed glob): fall
-      // back to a literal-prefix block so the failure still protects a subset.
-      matched = toolName.startsWith(key.split("*")[0] ?? "");
-    }
-    if (matched) return { key, slot: loaded.get(key)! };
+  for (const { key, re, prefix, slot } of compiledGlobs) {
+    const matched = re ? re.test(toolName) : toolName.startsWith(prefix);
+    if (matched) return { key, slot };
   }
   return undefined;
 }
@@ -173,11 +165,29 @@ export function findLoadedSlot(toolName: string): LoadedSlot | undefined {
 // from here (avoids threading the map through every call site).
 
 let loaded: Map<string, PluginSlot> = new Map();
+/** The glob keys, compiled once per load: `findLoadedSlot` runs on every
+ *  gated tool call, and `globToRegExp` was re-parsing every key on every call.
+ *  `re` is null for an unparseable glob (only possible for a broken plugin's
+ *  sniffed key), which falls back to a literal-prefix block so the failure
+ *  still protects a subset. */
+let compiledGlobs: Array<{ key: string; re: RegExp | null; prefix: string; slot: PluginSlot }> = [];
 /** Why the plugin scan could not read the extensions root, if it could not. */
 let loadError: string | null = null;
 
 export function setLoadedPlugins(slots: Map<string, PluginSlot>): void {
   loaded = slots;
+  compiledGlobs = [...slots.keys()]
+    .filter(isGlobKey)
+    .sort()
+    .map((key) => {
+      let re: RegExp | null = null;
+      try {
+        re = globToRegExp(key);
+      } catch {
+        re = null;
+      }
+      return { key, re, prefix: key.split("*")[0] ?? "", slot: slots.get(key)! };
+    });
 }
 
 /** The plugin scan's failure (unreadable extensions root), or null. */
