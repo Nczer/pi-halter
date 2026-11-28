@@ -17,7 +17,7 @@ Decision rationale for the judge regimes lives in `docs/dspa-redesign.md`; per-c
 | bar | The manual bar: exactly the set of paths manual mode auto-allows (cwd + session grants + config-allowed + trusted scripts). Since D11 the floor's bar IS the manual bar. Its READ side also takes the operator's `halter.readDirs` and the session read grants the dspa intent floor learns (`R intent` in the widget). |
 | opaque ref | A path token static analysis cannot bind: `$VAR`, `${VAR}`, `$(…)`, backticks in path position, a glob over an unknown base. Marked, never fast-allowed, resolved via D12 convergence when the user confirms. |
 | real-disk form | The state a location must be in before it is stored or compared: absolute, marker-free, unchanged by `path.normalize`. `resolvePathReal` produces it; `under` refuses anything else instead of answering wrongly. |
-| unknown base | A `cd` whose target does not resolve; later relative paths in that segment chain get the `<unresolved-cwd>` marker. |
+| unknown base | A `cd` whose target does not resolve and no same-command literal assignment bounds (D24); later relative paths in that segment chain get the `<unresolved-cwd>` marker. |
 | fetchable form | A package-manager run form that fetches from a registry: `npx <pkg>`, `uvx`, `npm exec`, `pnpm dlx`, `bun x`. Gated by per-package trust (D10). |
 | run form | A package-manager form that executes local code: `npm run`, `uv run`, `bun <script>`, `python <file>`. Judgeable, never fetch-gated (D8). |
 | grant | A session-scoped "Always" outcome: command signature, path (read or read+write), or trusted package. |
@@ -781,7 +781,10 @@ subshell depth tracking and `||`-ambiguous candidate bases), every path
 (literal, tilde, variable), and every unresolvable location (sentinels:
 `<unresolved-var>`, `<unresolved-cwd>`, `OPAQUE_VAR_DIR`). Variable
 resolution covers depth-0 assignments, subshell inheritance, loop bindings,
-and the D15 shapes (glob tails, literal in-lists, script-body paths). The
+and the D15 shapes (glob tails, literal in-lists, script-body paths). Since
+4.4.0 the cd target reads that same table: `cd $D` takes the literal `D` the
+same command assigned (D24), unless the value is a glob or the name can be
+rewritten before the cd runs. The
 result is one `CommandAnalysis` per decision: paths with classification
 (inside/outside/warned/denied), opaque markers, assignments, safety verdicts,
 and the prompt hints. One tree-sitter parse per decision; the floor and the

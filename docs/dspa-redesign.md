@@ -1303,7 +1303,7 @@ a follow-up (evaluators and case rows read the techniques list today).
 **Still open after this rule:** variable-held *flags* under a literal verb
 that is off the closed set (rule 4's shape with `$V` arguments), and gap B.
 
-### D24. A `cd` target held by a literal assignment resolves (spec, 2026-11-10 — NOT implemented)
+### D24. A `cd` target held by a literal assignment resolves (2026-11-10 spec, shipped 4.4.0)
 
 **Evidence.** Session `2026-11-10T05-39-13-167Z_01a1c3f7…` (OCR work), 220
 bash calls through `tools/replay.mts` floor-only with the session's grants
@@ -1410,6 +1410,45 @@ only inside a `( )` that died, value with `$`/glob/empty, `cd -`, loop-cd, glued
 tail; the `HOME`-reassigned interlock; `cdBaseBounds` for a folded cd (bounded,
 candidates = {session cwd, folded target}); anchor — `$C/V$v.txt` → prefix is
 `C`'s directory while `$v` stays dynamic.
+
+**Shipped (4.4.0, `fix(analysis)`).** The fold landed with three deliberate differences from the
+spec above, and one part of it still open.
+
+- **Not the bare form only.** The whole raw target goes through
+  `substitute`, so `cd "$C/corpus-patches"` (1/15 in the evidence session)
+  and `cd $C/..` resolve too — the substitution is sound wherever the value
+  is provable, and restricting it to `$C` alone would leave the glued half of
+  the corpus on the marker.
+- **A glob value is refused, not folded.** `strictLiteral`
+  (`analysis/var-resolution.ts`) rejects `* ? [ ]`, `$( )` and backticks in
+  the raw or the resolved text. For a cd the reason is stronger than "the
+  value carries an expansion": `cd /etc/*` is a CANDIDATE SET — bash may take
+  two arguments and FAIL, leaving the cwd where it was, so the first directory
+  the glob matches is not the runtime cwd. `SubResult.globCollapsed` exists
+  only to let that check see a value that came from a collapsed glob; the
+  path-token side is unchanged (a glob base dir is still sound for reads).
+- **A write AFTER the cd is accepted.** The spec listed "assigned after the
+  cd" as a refuse row; the records are position-ordered (`Assignment.at`), so
+  a later write cannot have changed an earlier cd. What must be refused is a
+  write the records CANNOT SEE, and that is undetectable from records alone:
+  the parser records statement-position depth-0 assignments only, so a
+  subshell-local `( V=x )` produces no record at all, and an "assigned exactly
+  once" invariant would pass it. The guard is therefore the text count —
+  `records(NAME) < occurrences of NAME= in the command text → unknown` — which
+  also catches if/then-arm and loop-body writes, plus `dynamicallyWritten`
+  for the non-`=` writers (`+=`, `++`, `(( ))`, `for V in`, `read V`, `eval`,
+  `printf -v`). An env-prefix `V=x cmd` counts in the text and not in the
+  records: it costs one refusal for a rarer shape.
+- **Plumbing.** `resolveCdTarget(seg, cwd, homeFixed, statics?)` where
+  `statics = { segments, idx, assignments?, commandText }`;
+  `cdBaseBounds`/`trackEffectiveCwd` take a trailing `commandText`, and the
+  four call sites (three in `analysis/command-analysis.ts`, one in
+  `gate/dspa-gate.ts`) pass it. NO COMMAND TEXT, NO BINDING — a caller that
+  withholds the text gets today's `unknown`.
+- **Still open.** The second site — anchoring `unresolvedFact`'s miss with a
+  folded leading `$NAME` so it becomes grantable and skips a resolver round —
+  is NOT implemented, and `provableArgv0Name`'s proof core has not been
+  extracted into the one shared helper D23 demanded of it.
 
 ### D25. A `cd` through a symlink re-bases to the real directory (2026-11-22)
 
