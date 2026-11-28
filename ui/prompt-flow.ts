@@ -163,7 +163,12 @@ export async function showPrompt(
           },
         }
       : decision;
-  let prompt = buildPrompt(grantDecision, resolutions ?? undefined, confirmedTokens, isCovered, writeGrantDirs);
+  // The renderer's "is this dir actually a problem?" test: the floor's own
+  // read bar (~/.pi, config-allowed dirs, session grants, under cwd).
+  const readBar = grantDecision.promptData.type === "bash"
+    ? makeManualBar(store, grantDecision.promptData.cwd)
+    : undefined;
+  let prompt = buildPrompt(grantDecision, resolutions ?? undefined, confirmedTokens, isCovered, writeGrantDirs, readBar);
   // Carry the dir, not the wording: the option's label and its tier-2 live in
   // prompts.ts with every other tier-1 option.
   if (accreditDir) prompt = { ...prompt, accreditDir };

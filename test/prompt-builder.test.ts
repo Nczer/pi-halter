@@ -1017,6 +1017,59 @@ describe("bash prompt: LLM/confirmed token resolutions", () => {
     expect(prompt.resolverDirs).toEqual(["/ok/dir"]);
   });
 
+  // 4.3.0, one location one row: every path taken under an unresolvable `cd`
+  // collapses to the marker `<unresolved-cwd>` in the read dir list (it is a
+  // DIR list), which restates the unresolved token's own row. Once the judge
+  // has put every read inside the read bar, the marker row carries nothing.
+  const readBar = (p: string) => p.startsWith("/home/user/.pi/");
+  const inBarRes = new Map([["$L/$f", ["/home/user/.pi/agent/extensions/halter"]]]);
+  const markerDup = () =>
+    bashDecision({
+      needsPathApproval: true,
+      outsideDirs: ["<unresolved-cwd>"],
+      unresolved: [{ token: "$L/$f", reason: "var" }],
+    });
+
+  it("drops the bare marker collapse once every read is in the read bar", () => {
+    const body = buildPrompt(markerDup(), inBarRes, undefined, undefined, undefined, readBar).body;
+    expect(body).not.toContain("outside cwd:");
+    expect(body).toContain("→ LLM: /home/user/.pi/agent/extensions/halter");
+  });
+
+  it("keeps the marker when the resolution lands outside the read bar", () => {
+    const out = new Map([["$L/$f", ["/mnt/elsewhere/work"]]]);
+    const body = buildPrompt(markerDup(), out, undefined, undefined, undefined, readBar).body;
+    expect(body).toContain("outside cwd: <unresolved-cwd>");
+  });
+
+  it("keeps the marker when the caller supplies no read bar", () => {
+    expect(buildPrompt(markerDup(), inBarRes).body).toContain("outside cwd: <unresolved-cwd>");
+  });
+
+  it("keeps a marker that names a path tail", () => {
+    const d = bashDecision({
+      needsPathApproval: true,
+      outsideDirs: ["<unresolved-cwd>/src/app.ts"],
+      unresolved: [{ token: "$L/$f", reason: "var" }],
+    });
+    const body = buildPrompt(d, inBarRes, undefined, undefined, undefined, readBar).body;
+    expect(body).toContain("outside cwd: <unresolved-cwd>/src/app.ts");
+  });
+
+  it("renders a signal two passes report identically only once", () => {
+    const d = bashDecision({
+      needsPathApproval: true,
+      outsideDirs: ["/etc"],
+      riskDangerous: true,
+      riskReasons: [
+        "[Shell] shell output redirection (can overwrite files)",
+        "[Risk] shell output redirection (can overwrite files)",
+      ],
+    });
+    const hits = buildPrompt(d).body.split("shell output redirection (can overwrite files)").length - 1;
+    expect(hits).toBe(1);
+  });
+
   it("summarizePrompt shortens unresolved tokens", () => {
     const long = "/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/$e/file.txt";
     const decision = bashDecision({

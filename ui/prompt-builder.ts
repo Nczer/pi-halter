@@ -3,7 +3,7 @@ import type {PromptDecision, PromptData, BashPromptData, FilePromptData, ToolPro
 
 import { formatBashCommand, isTmuxCommand } from "./tmux-render";
 import { dirGrantLabel, dirListBody, shortenHomePath } from "./path-display";
-import { shortenToken } from "../analysis/path-util";
+import { isUnresolvedMarker, shortenToken } from "../analysis/path-util";
 import { isGlobUnverified, globUnverifiedToken } from "../analysis/credentials";
 import type { ResolutionMap } from "../judge/path-resolver";
 
@@ -158,12 +158,15 @@ export function buildPrompt(
   isCovered?: (dir: string, kind: "read" | "write") => boolean,
   /** D18: bases the dspa gate stopped for a write without grant (bash only). */
   writeGrantDirs?: string[],
+  /** The manual read bar (`makeManualBar`): a dir inside it is a place halter
+   *  may always read, so it is never rendered as the problem. Bash only. */
+  inReadBar?: (p: string) => boolean,
 ): BuiltPrompt {
   const { promptData } = decision;
 
   switch (promptData.type) {
     case "bash":
-      return buildBashPrompt(promptData, resolutions, confirmedTokens, writeGrantDirs);
+      return buildBashPrompt(promptData, resolutions, confirmedTokens, writeGrantDirs, inReadBar);
     case "file":
       return buildFilePrompt(promptData, isCovered);
     case "tool":
@@ -189,13 +192,18 @@ export function buildPrompt(
  * reasons, where the log and the rejection message use them).
  */
 function riskReasonLines(reasons: string[]): string[] {
+  // The same signal reaches the prompt from more than one pass (two redirect
+  // targets each report `shell output redirection (can overwrite files)`, once
+  // per stage), and the analysis tags them differently, so group-level joining
+  // cannot merge them: dedup on the raw string and on the rendered text.
+  const uniq = [...new Set(reasons)];
   const groups: { tag: string; items: string[] }[] = [];
   const groupOf = (tag: string) => {
     let g = groups.find((x) => x.tag === tag);
     if (!g) { g = { tag, items: [] }; groups.push(g); }
     return g;
   };
-  for (const r of reasons) {
+  for (const r of uniq) {
     const m = /^\[([A-Za-z/]+)\]\s?/.exec(r);
     groupOf(m ? m[1] : "").items.push(r);
   }
@@ -205,10 +213,13 @@ function riskReasonLines(reasons: string[]): string[] {
     ...groups.filter((g) => g.tag === ""),
   ];
   const lines: string[] = [];
+  const seen = new Set<string>();
   for (const g of ordered) {
     const single = g.items.filter((r) => !r.includes("\n"));
     if (single.length) {
       const text = single.map((r) => r.replace(/^\[[A-Za-z/]+\]\s*/, "")).join(", ");
+      if (seen.has(text)) continue;
+      seen.add(text);
       lines.push(`· ${text}\n`);
     }
     for (const r of g.items.filter((x) => x.includes("\n"))) {
@@ -241,6 +252,8 @@ function buildBashPrompt(
   confirmedTokens?: Set<string>,
   /** D18: bases the dspa gate stopped for a write without grant. */
   writeGrantDirs?: string[],
+  /** The manual read bar — see `buildPrompt`. */
+  inReadBar?: (p: string) => boolean,
 ): BuiltPrompt {
   const { command, cwd, outsideDirs, segments, signatures,
           riskDangerous, riskSeverity, riskReasons, hasUnsafePattern,
@@ -326,8 +339,21 @@ function buildBashPrompt(
   let body = "";
 
   if (needsAnyPathApproval) {
-    if (readDirList.length > 0) {
-      body += `· outside cwd: ${dirListBody(readDirList)}\n`;
+    // A token the judge resolved into dirs that are ALL inside the read bar
+    // already says where the command looked. That makes a bare marker
+    // collapse in the READ list (`outside cwd: <unresolved-cwd>` — the dirname
+    // every path under an unresolvable cd collapses to) a second row for that
+    // same fact, so it drops. Markers with a path tail, and every marker on
+    // the write side, still print: an unnamed WRITE location is a fact on its
+    // own even when the reads are accounted for.
+    const inBarDirs = (dirs: string[] | undefined): boolean =>
+      !!inReadBar && !!dirs && dirs.length > 0 && dirs.every((d) => inReadBar(d));
+    const readsAccountedFor = unresolved.some((u) => inBarDirs(resolutions?.get(u.token)));
+    const shownReadDirs = readsAccountedFor
+      ? readDirList.filter((d) => !(isUnresolvedMarker(d) && !d.includes("/")))
+      : readDirList;
+    if (shownReadDirs.length > 0) {
+      body += `· outside cwd: ${dirListBody(shownReadDirs)}\n`;
     }
     // A dir the D18/D-h write stop already names is printed once: the
     // `Allow writes:` choice carries it, with its grant state on the record.
