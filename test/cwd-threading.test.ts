@@ -531,6 +531,10 @@ describe("a $VAR cd target the same command assigns", () => {
     expect(await afterCd(`V="${T}"; cd "$V"; cat f`)).toBe(canon(T));
     expect(await afterCd(`V=${T}; cd \${V}; cat f`)).toBe(canon(T));
     expect(await afterCd(`V=${T}; cd $V/sub; cat f`)).toBe(canon(SUB));
+    // The D24 corpus shapes: a quoted value with a glued tail, and a chain.
+    expect(await afterCd(`C="${T}"; cd "$C/sub"; cat f`)).toBe(canon(SUB));
+    expect(await afterCd(`C=${T}; cd "$C" && cat f`)).toBe(canon(T));
+    expect(await afterCd(`V=${T}; cd $V/..; cat f`)).toBe(canon(CWD));
     expect(await afterCd(`V=${T}/; cd $V; cat f`)).toBe(canon(T));
     expect(await afterCd(`export V=${T}; cd $V; cat f`)).toBe(canon(T));
     // A relative value threads against the base the cd starts from, exactly as
@@ -576,6 +580,7 @@ describe("a $VAR cd target the same command assigns", () => {
       `V=${T}; if true; then V=${SUB}; fi; cd $V; cat f`, // assigned in a branch arm
       `V=${T}; for i in 1; do V=${SUB}; done; cd $V; cat f`, // assigned in a loop body
       `B=${T}; A=$B; ( B=${SUB}; cd $A; cat f )`, // the VALUE CHAIN is rewritten inside the subshell
+      `C=${T}; cd "$C" || exit 1; cat f`, // the `||` rule, not the fold: `cd /abs || exit 1` is unbounded too
     ]) {
       expect(await afterCd(cmd), cmd).toBeNull();
     }
