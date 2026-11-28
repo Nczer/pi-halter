@@ -51,6 +51,12 @@ const EXCEPTIONS: Record<string, string> = {
   // used to suppress the unknown-base flag entirely (its target early-returned
   // the base flag), letting the redirect-spelling bypass the ambiguity check.
   "ls a || ls b 2>/dev/null": "cd left of || makes the ||-branch's runtime cwd genuinely ambiguous (unknown base → prompt)",
+  // The assignment now sits on the `&&` tail: if the cd failed it never ran,
+  // so the name may be UNSET — and an unset expansion names no location.
+  // 4.5.0 scopes writes by subshell, which turned "assigned before the ref"
+  // into "assigned by a statement that provably ran".
+  'f=./x.jsonl; cat "$f"': "assignment on the && tail may not have run → the name is not bound",
+  'f=$(find . -name \'*.log\' | head); cat "$f"': "assignment on the && tail may not have run → the name is not bound",
 };
 
 describe(`metamorphic: cd ${SUB} && <cmd> keeps the decision kind`, () => {

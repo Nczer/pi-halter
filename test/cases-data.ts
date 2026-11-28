@@ -640,7 +640,8 @@ export const cases: TestCase[] = [
   { cmd: "C=\"rm -rf /etc\"; $C", simple: false, unsafe: false, decision: "prompt", desc: "word-split value: the value's remaining words are the arguments (/etc reached)" },
   { cmd: "V=\"mount\"; $V -o bind / /mnt", simple: false, unsafe: true, decision: "prompt", desc: "provable verb off the path-aware set: no operand model applies, so every operand counts (worst case) and the position is flagged" },
   { cmd: "$C /etc/shadow", simple: false, unsafe: true, decision: "prompt", desc: "unset variable verb: operands counted worst-case, position flagged as unverifiable" },
-  { cmd: "C=cat; C=tail; $C /etc/shadow", simple: false, unsafe: true, decision: "prompt", desc: "variable assigned twice: no value is taken (exactly-once invariant), worst case + flag" },
+  { cmd: "C=cat; C=tail; $C /etc/shadow", simple: false, unsafe: false, decision: "prompt", desc: "variable assigned twice: the LAST write is the value (4.5.0), so tail's operand model applies and /etc/shadow is a floor stop" },
+  { cmd: "test -f x && C=tail; $C /etc/shadow", simple: false, unsafe: true, decision: "prompt", desc: "the only write may not have run: no value is taken, worst case + flag" },
   { cmd: "C=$(which cat); $C notes.md", simple: false, unsafe: true, decision: "prompt", desc: "variable value is a substitution: nothing provable, worst case + flag" },
 
   // ═══════════════════════════════════════════════════════════

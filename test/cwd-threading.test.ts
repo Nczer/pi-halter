@@ -550,6 +550,14 @@ describe("a $VAR cd target the same command assigns", () => {
     expect(await afterCd(`B=${T}; A=$B; cd $A; cat f`)).toBe(canon(T));
     // A write AFTER the cd cannot have changed it — both forms are recorded.
     expect(await afterCd(`V=${T}; cd $V; V=${SUB}; cat f`)).toBe(canon(T));
+    // The LAST unconditional write is the value; an earlier one is dead (4.5.0).
+    expect(await afterCd(`V=${T}; V=${SUB}; cd $V; cat f`)).toBe(canon(SUB));
+    // A child scope shadows its ancestors — and the write is recorded where the
+    // cd runs, so the subshell's own binding is what threads.
+    expect(await afterCd(`V=${T}; ( V=${SUB}; cd $V; cat f )`)).toBe(canon(SUB));
+    // SIBLING subshells share a depth but not a scope: the write inside the
+    // first never reaches the second, which still sees the outer value.
+    expect(await afterCd(`V=${T}; ( V=${SUB} ); ( cd $V; cat f )`)).toBe(canon(T));
   });
 
   it("keeps the cd's own failure semantics after the substitution", async () => {
@@ -563,7 +571,6 @@ describe("a $VAR cd target the same command assigns", () => {
 
   it("stays unknown whenever anything can change the value before the cd runs", async () => {
     for (const cmd of [
-      `V=${T}; V=${SUB}; cd $V; cat f`, // assigned twice — which one ran?
       `V=${T}; unset V; cd $V; cat f`,
       `V=${T}; read V; cd $V; cat f`,
       `V=${T}; for V in a b; do echo $V; done; cd $V; cat f`, // the loop header binds V
@@ -576,8 +583,7 @@ describe("a $VAR cd target the same command assigns", () => {
       `V=${T}; printf -v V %s /etc; cd $V; cat f`,
       `cd $V; V=${T}; cat f`, // the cd precedes the assignment
       `V=${T}; cd $V\${OTHER}; cat f`, // composed with a reference that is not bound
-      `V=${T}; ( V=${SUB}; cd $V; cat f )`, // assigned INSIDE the subshell: the records cannot see it
-      `V=${T}; if true; then V=${SUB}; fi; cd $V; cat f`, // assigned in a branch arm
+      `V=${T}; if true; then V=${SUB}; fi; cd $V; cat f`, // the branch arm may not have run: two candidates
       `V=${T}; for i in 1; do V=${SUB}; done; cd $V; cat f`, // assigned in a loop body
       `B=${T}; A=$B; ( B=${SUB}; cd $A; cat f )`, // the VALUE CHAIN is rewritten inside the subshell
       `C=${T}; cd "$C" || exit 1; cat f`, // the `||` rule, not the fold: `cd /abs || exit 1` is unbounded too

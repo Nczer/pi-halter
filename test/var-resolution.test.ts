@@ -148,16 +148,45 @@ describe("assignment binding", () => {
     expect(r.unresolved.map(u => u.token)).toEqual(["$f"]);
   });
 
-  it("reassigned ref is ambiguous → sentinel", async () => {
+  it("a reassigned ref takes the LAST write — an earlier one is dead (4.5.0)", async () => {
     const r = await resolve("f=a; f=b; cat $f");
-    expect(r.unresolved.map(u => u.token)).toEqual(["$f"]);
+    expect(r.unresolved).toEqual([]);
+    expect(r.paths).toEqual([]); // b is relative → inside the base
+  });
+
+  it("a write that may not run is a second value, never the value", async () => {
+    // Both branches are possible reads: the outside one must be named.
+    const branch = await resolve("f=a; if x; then f=/etc/y; fi; cat $f");
+    expect(branch.paths).toEqual([canon("/etc/y")]);
+    expect(branch.unresolved).toEqual([]);
+    // With no unconditional write at all the name may be UNSET — and an unset
+    // expansion builds a location out of nothing, which is not a location.
+    const onlyBranch = await resolve("if x; then f=/etc/y; fi; cat $f");
+    expect(onlyBranch.unresolved.map((u) => u.token)).toEqual(["$f"]);
+    const andTail = await resolve("test -f x && f=/etc/y; cat $f");
+    expect(andTail.unresolved.map((u) => u.token)).toEqual(["$f"]);
+    // A loop body of nothing but assignments emits no segment, so the two
+    // writes share one `at` index — document order, not the index, decides.
+    const loop = await resolve("f=/tmp; for i in 1; do f=/etc; done; cat $f/passwd");
+    expect(loop.paths.sort()).toEqual([canon("/etc/passwd"), canon("/tmp/passwd")].sort());
+    expect(loop.unresolved).toEqual([]);
   });
 
   it("subshell-local assignment does not leak to the parent", async () => {
     const r = await resolve("(f=/etc/x; cat $f); cat $f");
-    // Both occurrences are unbound sentinels — but the list is per token, not
-    // per occurrence (a grant/confirmation for "$f" covers both, and the
-    // ledger/prompt must not repeat the identical row).
+    // The inner occurrence resolves to the concrete path, the outer one is
+    // unbound — and the list is per token, not per occurrence (a grant/
+    // confirmation for "$f" covers both, and the ledger/prompt must not
+    // repeat the identical row).
+    expect(r.paths).toEqual([canon("/etc/x")]);
+    expect(r.unresolved.map(u => u.token)).toEqual(["$f"]);
+  });
+
+  it("a sibling subshell never inherits another subshell's write", async () => {
+    // The pre-4.5.0 rule bounded by subshell DEPTH, which merged the two runs
+    // and answered `$f` with a value never set in this subshell.
+    const r = await resolve("( f=/etc/x ); ( cat $f )");
+    expect(r.paths).toEqual([]);
     expect(r.unresolved.map(u => u.token)).toEqual(["$f"]);
   });
 
@@ -435,9 +464,14 @@ describe("cwd-local grep -l substitution (2026-08-31 log case)", () => {
   });
 
   it("after a cd the bound base is named (grantable), not sentinel-prompted", async () => {
-    const r = await resolve('cd /etc && f=$(grep -rln \'pat\' config/ | head -1); cat "$f"');
+    const r = await resolve('cd /etc; f=$(grep -rln \'pat\' config/ | head -1); cat "$f"');
     expect(r.paths).toEqual([canon("/etc")]);
     expect(r.unresolved).toEqual([]);
+    // The same assignment on an `&&` tail may never have run, so the name is
+    // possibly UNSET — and an unset expansion names no location at all. The
+    // marker stands (4.5.0): a cost of scoping, priced on the real log.
+    const tail = await resolve('cd /etc && f=$(grep -rln \'pat\' config/ | head -1); cat "$f"');
+    expect(tail.unresolved.map((u) => u.token)).toEqual(["$f"]);
   });
 
   it("the sed line-number glue form of the same substitution stays unresolved-free", async () => {
@@ -551,15 +585,39 @@ describe("static $HOME in assignment values", () => {
     expect(r.unresolved).toEqual([]);
   });
 
-  it("reassignment the resolver cannot see stays a sentinel: env prefix, unset, ambiguous", async () => {
+  it("reassignment the resolver cannot see stays a sentinel: env prefix, unset", async () => {
     for (const cmd of [
       "HOME=/tmp f=$HOME/x; cat $f", // env prefix: never reaches `assignments`
       "unset HOME; f=$HOME/x; cat $f", // $HOME is empty at runtime
-      "HOME=/a; HOME=/b; f=$HOME/x; cat $f", // ambiguous: no static fallback
     ]) {
       const r = await resolve(cmd);
       expect(r.unresolved.map(u => u.token)).toEqual(["$f"]);
     }
+  });
+
+  it("two possible values, both outside: the token names both locations", async () => {
+    const r = await resolve("V=/a; if x; then V=/b; fi; cat $V/x");
+    expect([...r.paths].sort()).toEqual([canon("/a/x"), canon("/b/x")].sort());
+    expect(r.unresolved).toEqual([]);
+  });
+
+  it("a value chain is pinned at the write's own site, not the reference's", async () => {
+    // `$A` holds B's value from BEFORE the subshell rewrote B; substituting the
+    // reference's B would answer /sub and thread the cd to a dir the shell never
+    // entered. Refusing the chain leaves the post-cd base unknown (the gate
+    // sees `<unresolved-cwd>/f`, not a concrete path).
+    const baseAfter = async (cmd: string) => {
+      const p = await parseCommand(cmd, CWD);
+      return trackEffectiveCwd(p.segments, CWD, p.assignments, cmd).at(-1) ?? null;
+    };
+    expect(await baseAfter("B=/base; A=$B; ( B=/sub; cd $A; cat f )")).toBeNull();
+    // The later write is the whole problem, not the count: B has ONE visible
+    // write here, and bash leaves `$B` (hence `$A`) empty at the write's site.
+    expect(await baseAfter('A="p$B"; ( B=/etc; cd $A; cat f )')).toBeNull();
+    // With nothing rewriting B, the chain resolves.
+    const single = await resolve("B=/base; A=$B; cat $A/x");
+    expect(single.paths).toEqual([canon("/base/x")]);
+    expect(single.unresolved).toEqual([]);
   });
 
   it("single quotes keep $HOME literal — no expansion, no binding", async () => {

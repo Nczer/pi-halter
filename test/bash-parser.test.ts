@@ -1577,9 +1577,16 @@ describe("parseCommand: an opaque argv0 never silences the operand model (2026-1
   });
 
   it("negatives: nothing is taken from an ambiguous or non-literal value", async () => {
+    // The LAST unconditional write is the value (4.5.0), so the verb IS
+    // provable — and the program it names still mints the operand.
     const twice = await parseCommand("C=cat; C=tail; $C /etc/shadow", cwd);
-    expect(has(twice.paths, "/etc/shadow")).toBe(true); // worst case, not the model
-    expect(twice.obscuredArgv0).toEqual(["$C"]);
+    expect(has(twice.paths, "/etc/shadow")).toBe(true);
+    expect(twice.obscuredArgv0).toEqual([]);
+    // Genuinely ambiguous: the second write may not have run, so the name has
+    // two values and nothing is taken from it — worst case, not the model.
+    const branch = await parseCommand("test -f x && C=tail; $C /etc/shadow", cwd);
+    expect(has(branch.paths, "/etc/shadow")).toBe(true);
+    expect(branch.obscuredArgv0).toEqual(["$C"]);
     const subst = await parseCommand("C=$(which cat); $C /etc/shadow", cwd);
     expect(subst.obscuredArgv0).toEqual(["$C"]);
     const glued = await parseCommand("D=/opt/bin; $D/tool /etc/x", cwd);
