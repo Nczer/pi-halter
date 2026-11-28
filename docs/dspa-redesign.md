@@ -324,6 +324,50 @@ than past it. Nothing here is reversed: an unresolvable location still stops,
 and the two miss reasons it names stay in the ledger under `outside-base`
 because their prose contains the phrase a reader matches on.
 
+**Amended 2026-11-28 (4.5.0, `fix(analysis)`) — what "the parser binds it"
+now means for a variable.** Point 1 resolved opaque vars from command-local
+assignments, but the visibility rule behind it was wrong in both directions,
+and the false ALLOW the shape produced was measured before the fix:
+`V=$HOME/x; ( V=/etc; cat $V/passwd )` reported `~/x/passwd` with
+`canBeAutoAllowed: true` while the shell read `/etc/passwd` — a credential
+read resolved to a non-credential location. Four rules now hold, and they are
+the contract every consumer relies on:
+
+- **Every assignment is recorded, at any depth** (`analysis/bash-parser.ts`),
+  with the `scope` chain (the `( )` node ids enclosing its site) it was made
+  under. Visibility is structural: a reference sees its own scope's writes,
+  an ancestor's writes from before the fork, and never a sibling's or a
+  child's. The old walk-back over `subshellDepth` merged siblings — it answered
+  `( V=a ); ( cat $V )` with `a`.
+- **A write that may not run is a second value, not the value.** A branch arm,
+  a loop body, a function body, or the left of `&&`/`||`: recorded, marked
+  `mayNotRun`, and read as a CANDIDATE after the last unconditional write.
+  `resolveAt` enumerates the candidate product (cap 16, `MAX_VALUE_VARIANTS`)
+  and keeps the worst case; over the cap the location is a marker. An
+  all-conditional set leaves the name unassigned — bash may never have run the
+  write, and `"$V/passwd"` with `$V` unset builds `/passwd`, a location no
+  report can answer.
+- **A value that references another name is pinned at its OWN site.** If the
+  referenced name is written again after that write, the value is poisoned
+  (`UNPINNABLE`, unmatchable by any expansion) instead of substituted against
+  the reference's map: `B=T; A=$B; ( B=SUB; cd $A )` would otherwise thread the
+  cd into a directory the shell never entered, and `A="p$B"; ( B=/etc; cd $A )`
+  invents a value for a var bash left empty. Poisoning is the sound half of
+  forward dataflow: the read behaves like an unresolvable one, so the gate
+  prompts.
+- **Document order is the ordering authority, not `at`.** `at` counts SEGMENTS,
+  and statements that emit none (an assignment, a loop body of nothing but
+  assignments) share one index — comparing on it bound
+  `V=/x; for i in 1; do V=/etc; done; cat $V` to `/x`.
+
+Consequence for D7's point 4: a marker now means "no value, or more than one
+possible value, none of which I am willing to name", which is exactly the case
+the stop exists for. Cost, measured on the 1447 distinct bash commands of the
+live decision log against 4.4.0: 4 auto-allow → prompt, all of them the
+`cd DIR && F=rel/path; … $F` spelling, where `F=`'s execution is now honestly
+treated as conditional (it is the left of `&&`). 20 commands changed their
+`unresolved` set without changing verdict. Nothing flipped the other way.
+
 ### D8. Shrink the floor: package-manager run forms + /tmp scratch rm are judgeable (2026-08-24 log)
 
 The stop-tag data settled it: in the 2026-08-24 log (231 lines) **all 26
@@ -1459,8 +1503,15 @@ spec above, and one part of it still open.
   (`|| echo`, `|| true`: measured still unbounded, correctly).
 - **Still open.** The second site — anchoring `unresolvedFact`'s miss with a
   folded leading `$NAME` so it becomes grantable and skips a resolver round —
-  is NOT implemented, and `provableArgv0Name`'s proof core has not been
-  extracted into the one shared helper D23 demanded of it.
+  is NOT implemented.
+- **4.5.0 replaced the text-count guard with recorded scopes.** The guard above
+  (`records(NAME) < occurrences of NAME= → unknown`) existed because the
+  parser recorded depth-0 statement assignments only, so an invisible write was
+  undetectable from records. Assignments are now recorded at every depth with
+  their `scope` chain, which is the same fact the path-token resolver needed
+  (D7 amendment) — so the regex is deleted from `cdLiteralTarget`, and
+  `provableArgv0Name` reads the one shared `visibleAssignments` instead of its
+  own copy of the visibility walk (D23's shared proof core, one half of it).
 
 ### D25. A `cd` through a symlink re-bases to the real directory (2026-11-22)
 
