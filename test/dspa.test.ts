@@ -992,19 +992,23 @@ describe("fall-through", () => {
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 
-  it("file outside base → gate stop stands, prompt is immediate (routine scope stop)", async () => {
+  it("file outside base → the stop stands, and stage 1's verdict rides the prompt", async () => {
     setDspaActive(true);
-    // A routine scope stop prompts with no advisory judge call: the floor
-    // already names the scope, so an LLM review adds latency without changing
-    // the outcome (ADVISORY_JUDGED_STOPS in gate/fallthrough.ts). Explain stays
-    // available; the stop stays in the log.
+    // 2026-11-28: outside-base pays the call again. The floor names the
+    // directory but says nothing about it; "where will this write, and is that
+    // what I think it is" is stage 1's answer. The stop is NOT cleared — the
+    // verdict is advice on a prompt that appears either way, and D22's stage-2
+    // skip still applies on an approve.
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ approve: "approve", risk: "low" }),
+    );
     await runGate(fileDecision());
-    expect(judgePrompt.getJudgeVerdict).not.toHaveBeenCalled();
+    expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
     expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
     const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
     expect(fallthrough?.gate.ok).toBe(false);
-    expect(fallthrough?.verdict).toBeNull();
-    expect(fallthrough?.judgeSkipped).toBe("not-run");
+    expect(fallthrough?.verdict?.approve).toBe("approve");
+    expect(fallthrough?.stage).toBe(1);
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 
@@ -1027,16 +1031,19 @@ describe("fall-through", () => {
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 
-  it("judged-stop membership is pinned: high-risk + trust judged, pure-scope stops bare", () => {
+  it("judged-stop membership is pinned: high-risk + trust + outside-base judged, shape stops bare", () => {
     // D16's amendment (docs/dspa-redesign.md): an advisory floor stop pays a
     // blocking judge call only where a verdict can say more than the floor's
     // own reason. This line is where that set is decided — widening or
-    // narrowing it is a spec change, not a refactor.
+    // narrowing it is a spec change, not a refactor. `outside-base` returned
+    // here on 2026-11-28 (the bare prompt could not answer "which directory is
+    // this"); the classes that state a SHAPE, not a place, stay bare.
     expect([...ADVISORY_JUDGED_STOPS].sort()).toEqual([
       "absolute-bar",
       "credential-pattern",
       "dangerous",
       "network-egress",
+      "outside-base",
       "untrusted-package",
     ]);
     // D22's stage-2 skip does not apply to the trust stop (test below).

@@ -581,19 +581,27 @@ async function tryIntentOverMiss(
 
 /**
  * Which advisory floor stops pay a blocking judge call before the prompt
- * (D16, docs/dspa-redesign.md; amended 2026-11-27). A floor stop always
- * stands — a verdict here is advice for the operator, never an auto-allow —
- * so the call is made only where it can say something the floor's own reason
- * does not: egress, the absolute bar, danger, credentials, and the identity
- * of a package about to be fetched. The pure-scope stops (`outside-base`,
- * `delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`,
- * `tool-consent`) name exact locations, so they prompt BARE: the floor has
- * already stated the scope and no verdict can change it. `Explain` stays
- * available on every stop for the opinion on demand. Measured on this
- * machine's ledger (96 floor stops): the bare classes drew `approve` almost
- * always (delete-scale 6/6, network-egress 4/4, outside-base 27/36) and the
- * operator allowed anyway, while the one stop whose verdict ever said deny
- * (`credential-pattern`) is in this set.
+ * (D16, docs/dspa-redesign.md; amended 2026-11-27 and 2026-11-28). A floor
+ * stop always stands — a verdict here is advice for the operator, never an
+ * auto-allow — so the call is made where it can say something the floor's own
+ * reason does not: egress, the absolute bar, danger, credentials, the identity
+ * of a package about to be fetched, and the outside-base stop (a read or a
+ * write outside what this session is scoped to).
+ *
+ * `outside-base` was in this set, left it on the 2026-11-27 measurement (96
+ * floor stops: outside-base drew `approve` 27/36 and the operator allowed all
+ * 36), and came back on 2026-11-28 because the bare prompt turned out not to
+ * be self-explanatory: a scratch `rm -rf <dir>` outside base showed only the
+ * generic flag text (`recursive delete`, `forced delete`, `file modification`)
+ * with `judgeSkipped: not-run`, and the operator's question — WHERE will this
+ * remove, and is that directory what I think it is — is exactly what stage 1
+ * answers and the floor's reason does not. The scope classes that stay bare
+ * (`delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`,
+ * `tool-consent`) state a shape, not a place. `Explain` stays available on
+ * every stop. What a verdict may never do is clear the stop (V-h: a bar keyed
+ * on blast radius or location is the operator's call), so this is one extra
+ * stage-1 call per outside-base prompt and nothing else — D22's stage-2 skip
+ * still applies.
  */
 export const ADVISORY_JUDGED_STOPS: ReadonlySet<StopClass> = new Set([
   "network-egress",
@@ -601,6 +609,7 @@ export const ADVISORY_JUDGED_STOPS: ReadonlySet<StopClass> = new Set([
   "dangerous",
   "credential-pattern",
   "untrusted-package",
+  "outside-base",
 ]);
 
 /**
