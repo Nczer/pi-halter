@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.6.0 — 2026-11-28
+**An `rm -rf` outside the base stopped with five lines of generic flag text and no word about the directory.** `outside-base` was the one scope stop operators hit daily, and 4.2.0's D28 pass had made it prompt BARE (`judgeSkipped: "not-run"`) on a measurement of what the verdict changed — not of what it said. It is back in `ADVISORY_JUDGED_STOPS` (`gate/fallthrough.ts`), so stage 1 renders its one-line verdict on the prompt. Suite at the tip: 73 files, **4832** tests, typecheck clean.
+
+- **What does not move**: the stop still stands — a verdict on a scope stop is advice, never an auto-allow (V-h keeps a bar keyed on blast radius or location the operator's call) — and D22's stage-2 skip still applies on an approve, so this is exactly **one extra stage-1 call** per outside-base prompt, not two.
+- **What stays bare**: `delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`, `tool-consent`. They state a SHAPE (recursive, whole-filesystem, unexpandable) whose flags are the whole message; `outside-base` names a PLACE, and "which directory is this" is a question only the judge answers. `Explain` remains on every stop.
+- **Cost, honestly priced**: `outside-base` was 36 of the 96 floor stops in the 2026-11-27 ledger, so this is the busiest class in the set — roughly one call per prompt operators see most often, and the same ledger shows the verdict agreeing (27 approve) far more often than not. Revert is one line.
+
 ## 4.5.0 — 2026-11-28
 **A write the parser did not record made the resolver name a location the shell never touched: `V=$HOME/x; ( V=/etc; cat $V/passwd )` reported `~/x/passwd` with `canBeAutoAllowed: true`, while the read was `/etc/passwd` — a credential path resolved to a non-credential one, the false ALLOW 4.4.0 flagged as queued.** The recording was the bug: `bash-parser` recorded statement-position depth-0 assignments only, so a subshell-local, branch-arm, loop-body or function-body write minted no record and was invisible to every consumer — which is why 4.4.0's cd fold had to guard with a command-text count instead of a fact. Suite at the tip: 73 files, **4832** tests (was 4826 at 4.4.0), typecheck clean.
 
