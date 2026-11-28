@@ -307,10 +307,20 @@ export function createStore(nowFn = Date.now): Store {
       // A clicked grant is operator-owned: if it covers a dir the intent pass
       // had learned, /halter-forget must no longer be able to drop it.
       rules.readDirs?.forEach(d => {
+        if (!d || d.startsWith("<")) return;
         readDirs.add(d);
         learnedReadDirs.delete(d);
       });
-      rules.writeDirs?.forEach(d => writeDirs.add(d));
+      // A granted WRITE directory is checked the same way the LEARNED ones are
+      // (`addLearnedReadDirs`, `accreditDir`): an empty string, a
+      // `<unresolved-…>` sentinel or `/` would put the whole filesystem behind
+      // the write bar via `isInsideAllowedDir` — `/` in particular can arrive as
+      // a clicked grant when an outside-dir resolution degrades. Read grants keep
+      // the narrower guard (empty / sentinel), the asymmetry noted at port time.
+      rules.writeDirs?.forEach(d => {
+        if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") return;
+        writeDirs.add(d);
+      });
       rules.readPaths?.forEach(p => readPaths.add(p));
       rules.writePaths?.forEach(p => writePaths.add(p));
       rules.toolGrants?.forEach(g => toolGrants.add(g));

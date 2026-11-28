@@ -131,6 +131,17 @@ describe("dspa-gate: checkRmTargets hardening", () => {
   });
 });
 
+describe("store: a clicked write grant cannot open the filesystem", () => {
+  it("drops /, an empty operand and an unresolved sentinel, and keeps a real dir", () => {
+    const s = createStore();
+    s.addAllowed({ writeDirs: ["/", "", "<unresolved:$VAR>", "/home/u/project"] });
+    expect(s.isInsideAllowedDir("/etc/passwd", "write")).toBe(false);
+    expect(s.isInsideAllowedDir("/proc/self/environ", "write")).toBe(false);
+    // The real grant still works — the guard is not a blanket refusal.
+    expect(s.isInsideAllowedDir("/home/u/project/src/a.ts", "write")).toBe(true);
+  });
+});
+
 describe("dspa-gate: egress & loopback hardening", () => {
   it("catches bundled curl upload/method short flags and extended flags", async () => {
     const uploads = [
