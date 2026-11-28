@@ -50,6 +50,60 @@ function fileDecision(overrides: Partial<FilePromptData> = {}): PromptDecision {
   };
 }
 
+// ── Bash: risk lines under the judge's prose (D30) ─────────────────────────
+
+describe("risk lines under the judge's prose (D30)", () => {
+  // The vocabulary as the analysis layer mints it (tags included — they are
+  // stripped for display but the KEEP test runs on the raw string).
+  const REASONS = [
+    "[Tool] python (script execution)",
+    "[Risk] pipe operator (chained commands)",
+    "[Shell] shell output redirection (can overwrite files)",
+    "[Risk] shell input redirection",
+    "[System] recursive delete (-r/-R)",
+    "[System] forced delete (-f)",
+    "[Pattern] rm (any file deletion)",
+    "[Pattern] rmdir/unlink/mv/cp (file modification)",
+    "[Disk] full filesystem scan (find /)",
+    "[Git] git location outside the working set (/repo)",
+  ];
+  const flags = { riskDangerous: true, riskSeverity: "high" as const, riskReasons: REASONS, needsCommandApproval: true };
+  const KEPT = [
+    "rm (any file deletion)",
+    "recursive delete (-r/-R)",
+    "rmdir/unlink/mv/cp (file modification)",
+    "full filesystem scan",
+    "git location outside the working set",
+  ];
+  const DROPPED = [
+    "python (script execution)",
+    "pipe operator",
+    "output redirection",
+    "input redirection",
+    "forced delete (-f)",
+  ];
+
+  it("with no verdict every flag line still renders (the flags are the message)", () => {
+    const body = buildPrompt(bashDecision(flags)).body;
+    for (const s of [...KEPT, ...DROPPED]) expect(body, s).toContain(s);
+  });
+
+  it("under a verdict the prose replaces the shape-only lines", () => {
+    const body = buildPrompt(bashDecision(flags), undefined, undefined, undefined, undefined, undefined, true).body;
+    for (const s of KEPT) expect(body, s).toContain(s);
+    for (const s of DROPPED) expect(body, s).not.toContain(s);
+  });
+
+  it("the tier-2 Always warning keeps the full flag set either way", () => {
+    const withVerdict = buildPrompt(
+      bashDecision({ ...flags, outsideDirs: ["/etc"], needsPathApproval: true }),
+      undefined, undefined, undefined, undefined, undefined, true,
+    );
+    const tier2 = withVerdict.tier2Everything.body;
+    for (const s of DROPPED) expect(tier2, s).toContain(s);
+  });
+});
+
 // ── Bash: body content ─────────────────────────────────────────────────────
 
 describe("bash body content", () => {

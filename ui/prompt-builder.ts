@@ -161,12 +161,15 @@ export function buildPrompt(
   /** The manual read bar (`makeManualBar`): a dir inside it is a place halter
    *  may always read, so it is never rendered as the problem. Bash only. */
   inReadBar?: (p: string) => boolean,
+  /** The judge's prose rides this prompt (/dspa with a verdict — D30): the
+   *  shape-only risk lines drop out, it says the same in a sentence. Bash only. */
+  underVerdict?: boolean,
 ): BuiltPrompt {
   const { promptData } = decision;
 
   switch (promptData.type) {
     case "bash":
-      return buildBashPrompt(promptData, resolutions, confirmedTokens, writeGrantDirs, inReadBar);
+      return buildBashPrompt(promptData, resolutions, confirmedTokens, writeGrantDirs, inReadBar, underVerdict);
     case "file":
       return buildFilePrompt(promptData, isCovered);
     case "tool":
@@ -191,6 +194,39 @@ export function buildPrompt(
  * so the prefix is noise in the prompt (the tags stay in the stored
  * reasons, where the log and the rejection message use them).
  */
+/**
+ * D30: the risk lines that stay when the judge's prose is on the prompt. The
+ * prose says in a sentence what the command does to what — `pipe operator`,
+ * `output redirection`, `python (script execution)`, the archive and heredoc
+ * forms restate it as tags, and a 6-line body of them buried the one fact the
+ * prose cannot carry: how much gets removed, and where. So the KEEP list is
+ * blast radius (deletion, whole-disk scan) and location (a repo, a root) — the
+ * vocabulary is the analysis layer's own reason strings, pinned by test.
+ *
+ * `forced delete (-f)` is deliberately NOT kept (operator call, 2026-11-28).
+ * It is not a no-op — `-f` removes 0444 files (git pack objects) that plain
+ * `rm` declines, and silences a missing path — but it does not change what the
+ * command is about, which is what this line is for.
+ *
+ * Everything else about the command stays available: the full reason set rides
+ * the decision log, the tier-2 "always" warning, and `Explain` on a bare stop.
+ */
+const KEEP_UNDER_VERDICT = [
+  "rm (any file deletion)",
+  "recursive delete (-r/-R)",
+  "rmdir/unlink/mv/cp (file modification)",
+  "full filesystem scan", // prefix — the text names the root it scans
+  "git location outside the working set", // prefix — names the repo
+];
+
+/** The reasons worth a line under the prose, in the caller's order. */
+function visibleUnderVerdict(reasons: string[]): string[] {
+  return reasons.filter((r) => {
+    const text = r.replace(/^\[[A-Za-z/]+\]\s*/, "");
+    return KEEP_UNDER_VERDICT.some((k) => text === k || text.startsWith(k));
+  });
+}
+
 function riskReasonLines(reasons: string[]): string[] {
   // The same signal reaches the prompt from more than one pass (two redirect
   // targets each report `shell output redirection (can overwrite files)`, once
@@ -254,6 +290,8 @@ function buildBashPrompt(
   writeGrantDirs?: string[],
   /** The manual read bar — see `buildPrompt`. */
   inReadBar?: (p: string) => boolean,
+  /** The judge's prose rides this prompt — see `buildPrompt` (D30). */
+  underVerdict?: boolean,
 ): BuiltPrompt {
   const { command, cwd, outsideDirs, segments, signatures,
           riskDangerous, riskSeverity, riskReasons, hasUnsafePattern,
@@ -381,7 +419,7 @@ function buildBashPrompt(
     }
   }
   if (riskDangerous) {
-    for (const line of riskReasonLines(riskReasons)) body += line;
+    for (const line of riskReasonLines(underVerdict ? visibleUnderVerdict(riskReasons) : riskReasons)) body += line;
   }
   // Why a command keeps coming back: a value it needs (a selected package, a
   // dependency, an install source) is not a name yet, so no Always can cover

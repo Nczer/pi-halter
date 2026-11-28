@@ -13,7 +13,7 @@ import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {Decision, PermissionRequest, PromptDecision} from "../decide/types";
 
-const { judgeStatusMock, verdictMock, promptSpy, resolverMock, pathsRulesMock, stage2Mock, failMock, packetMock } = vi.hoisted(() => ({
+const { judgeStatusMock, verdictMock, promptSpy, resolverMock, pathsRulesMock, stage2Mock, failMock, packetMock, buildArgsMock } = vi.hoisted(() => ({
   judgeStatusMock: vi.fn(),
   verdictMock: vi.fn(),
   promptSpy: vi.fn(),
@@ -25,6 +25,8 @@ const { judgeStatusMock, verdictMock, promptSpy, resolverMock, pathsRulesMock, s
   // Extra outcome fields (the typed failure class judge() reports) — set by
   // the failure-identity tests, empty for every existing test.
   failMock: vi.fn(() => ({})),
+  // Every buildPrompt call, so the D30 `underVerdict` wiring is observable.
+  buildArgsMock: [] as unknown[][],
 }));
 
 vi.mock("../judge/verdict", async (importOriginal) => ({
@@ -44,7 +46,10 @@ vi.mock("../ui/prompt-builder", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ui/prompt-builder")>()),
   // Mirrors the real builder's trust contract: trustPackages derives from
   // the decision's fetchable forms (the builder, not the flow, computes it).
-  buildPrompt: (decision?: any) => ({
+  buildPrompt: (...a: any[]) => {
+    buildArgsMock.push(a);
+    const decision = a[0];
+    return {
     title: "T",
     // The builder marks which titles are replaceable categories
     // (prompt-builder.ts: genericTitle); a tool prompt's is not.
@@ -55,7 +60,8 @@ vi.mock("../ui/prompt-builder", async (importOriginal) => ({
     trustPackages: decision?.promptData?.fetchableForms?.length
       ? [...new Set(decision.promptData.fetchableForms.map((f: any) => f.pkg))]
       : undefined,
-  }),
+  };
+  },
 }));
 vi.mock("../ui/widget", () => ({ updateStatus: () => {} }));
 vi.mock("../decide/rule-generator", () => ({
@@ -83,6 +89,7 @@ beforeEach(() => {
   stage2Mock.mockResolvedValue(null);
   promptSpy.mockResolvedValue("yes");
   resolverMock.mockResolvedValue(null);
+  buildArgsMock.length = 0;
   pathsRulesMock.mockReturnValue(null);
   failMock.mockReturnValue({});
 });
@@ -328,6 +335,15 @@ describe("D17: dspat stage disagreement → always-on judge ledger", () => {
 });
 
 describe("/dspa fall-through", () => {
+  it("a verdict on the prompt trims the shape-only flag lines at build time (D30)", async () => {
+    const verdict = { model: "llama-cpp/qwen", explanation: "E.", approve: "approve" as const, risk: "high" as const, reason: "r", latencyMs: 10, cached: false };
+    await showPrompt(bashDecision(), ctx, store, { gate: { ok: true }, verdict, stage: 2 });
+    expect(buildArgsMock.at(-1)?.[6]).toBe(true);
+    // No verdict (a bare stop) → the flags are the message, nothing is trimmed.
+    await showPrompt(bashDecision(), ctx, store, { gate: { ok: false, stopClass: "delete-scale", reason: "deletes 400 files" }, verdict: null, stage: null });
+    expect(buildArgsMock.at(-1)?.[6]).toBe(false);
+  });
+
   it("gate blocked → the gate reason leads as the title (even with invalid judge)", async () => {
     judgeStatusMock.mockReturnValue({ state: "invalid", modelLabel: null, reason: "session model not resolvable" });
     const dspa: DspaFallthrough = { gate: { ok: false, stopClass: "dangerous", reason: "dangerous: rm" }, verdict: null, stage: null };

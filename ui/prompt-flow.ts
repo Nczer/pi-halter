@@ -168,7 +168,7 @@ export async function showPrompt(
   const readBar = grantDecision.promptData.type === "bash"
     ? makeManualBar(store, grantDecision.promptData.cwd)
     : undefined;
-  let prompt = buildPrompt(grantDecision, resolutions ?? undefined, confirmedTokens, isCovered, writeGrantDirs, readBar);
+  let prompt = buildPrompt(grantDecision, resolutions ?? undefined, confirmedTokens, isCovered, writeGrantDirs, readBar, !!dspa?.verdict);
   // Carry the dir, not the wording: the option's label and its tier-2 live in
   // prompts.ts with every other tier-1 option.
   if (accreditDir) prompt = { ...prompt, accreditDir };
