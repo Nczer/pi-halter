@@ -675,6 +675,9 @@ function isLoopbackEgress(command: string, segments: string[]): boolean {
       if (!first) continue;
       if (isPkgRunForm(first, oper)) continue;
       if (gitNetworkSubcommand(oper)) return false;
+      // `go get x` / `cargo fetch` reach the module proxy: a network egress the
+      // git check above does not see, so locality is not provable from the URLs.
+      if (goCargoFetchForm(oper)) return false;
       if (NETWORK_COMMANDS.has(first) && !LOOPBACK_EGRESS_CMDS.has(first)) return false;
     }
   }
@@ -777,7 +780,14 @@ function destinationHosts(command: string, segments: string[]): string[] | null 
           hosts.push(bare[1]);
           continue;
         }
-        if (!/^https?:\/\//i.test(t) && (HOSTISH_RE.test(t) || OPAQUE_SCHEME_RE.test(t) || BARE_DOTTED_HOST_RE.test(t))) {
+        if (/^https?:\/\//i.test(t)) continue;
+        // Reject bare non-loopback hostnames (including single-label LAN/Tailscale
+        // names like `nas`), host:port/userinfo, opaque schemes, and dotted hosts.
+        // Variable-prefixed paths like `$B/notes` (where `B=http://127.0.0.1:…`
+        // was already extracted from the command) are left to the URL scan above.
+        const isBareSingleLabelHost =
+          /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(t) && t.toLowerCase() !== "localhost";
+        if (HOSTISH_RE.test(t) || OPAQUE_SCHEME_RE.test(t) || BARE_DOTTED_HOST_RE.test(t) || isBareSingleLabelHost) {
           return null;
         }
       }
@@ -1675,21 +1685,24 @@ const RM_WRAPPER_REASON_RE = /^\[Shell\] \S+ wrapper running write operation$/;
 /** True when no segment in the command wraps a shell/script interpreter (see
  *  RM_WRAPPER_REASON_RE). Fail closed: an unresolvable payload counts as code. */
 function wrapperReasonsRedundant(segments: string[]): boolean {
-  return segments.every((seg) => {
-    // The RAW head of the segment — `operativeTokens` skips wrappers on
-    // purpose (it exists to find the rm), which would hide the wrapper here.
-    // Leading `NAME=value` assignments are skipped: they prefix a wrapper too.
-    const words = tokenizeSegment(seg);
-    let head = "";
-    for (const w of words) {
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
-      head = cleanToken(w).split("/").pop()?.toLowerCase() ?? "";
-      break;
-    }
-    if (!wrapperCommands.has(head)) return true; // not a wrapper segment
-    const payload = getDelegatedCommand(seg)?.cmd.split("/").pop()?.toLowerCase() ?? "";
-    return payload !== "" && !SHELL_INTERPRETERS.has(payload) && !SCRIPT_INTERPRETERS.has(payload);
-  });
+  return segments.every((seg) =>
+    splitOnPipe(seg).every((stage) => {
+      // The RAW head of each pipeline stage — `operativeTokens` skips wrappers
+      // on purpose (it exists to find the rm), which would hide the wrapper
+      // here. Leading `NAME=value` assignments are skipped: they prefix a
+      // wrapper too.
+      const words = tokenizeSegment(stage);
+      let head = "";
+      for (const w of words) {
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+        head = cleanToken(w).split("/").pop()?.toLowerCase() ?? "";
+        break;
+      }
+      if (!wrapperCommands.has(head)) return true; // not a wrapper stage
+      const payload = getDelegatedCommand(stage)?.cmd.split("/").pop()?.toLowerCase() ?? "";
+      return payload !== "" && !SHELL_INTERPRETERS.has(payload) && !SCRIPT_INTERPRETERS.has(payload);
+    }),
+  );
 }
 /** A location only the shell knows at run time: a variable, a substitution,
  * a backtick. No location for the bar to check — absolute. */
@@ -1784,87 +1797,89 @@ function checkRmTargets(
       ? resolvePathReal(expandTilde(segCwd), "/")
       : null;
     const stages = splitOnPipe(seg);
-    const rmStage = stages.find(isRmStage);
-    const words = rmStage ? operativeTokens(rmStage) : operativeTokens(seg);
-    if (rmStage) {
-      // Stop flag parsing at `--` so targets starting with `-` are never
-      // dropped and tokens after `--` are never misread as `-r`/`--no-preserve-root`.
-      let recursive = false;
-      let pastFlags = false;
-      const args: string[] = [];
-      for (const tok of words.slice(1)) {
-        if (!pastFlags && tok === "--") {
-          pastFlags = true;
-          continue;
-        }
-        if (!pastFlags && tok.startsWith("-") && tok !== "-") {
-          if (tok === "--no-preserve-root") return noPreserveRoot();
-          if (tok === "--recursive" || (!tok.startsWith("--") && /[rR]/.test(tok))) {
-            recursive = true;
+    const rmStages = stages.filter(isRmStage);
+    if (rmStages.length > 0) {
+      for (const rmStage of rmStages) {
+        const words = operativeTokens(rmStage);
+        // Stop flag parsing at `--` so targets starting with `-` are never
+        // dropped and tokens after `--` are never misread as `-r`/`--no-preserve-root`.
+        let recursive = false;
+        let pastFlags = false;
+        const args: string[] = [];
+        for (const tok of words.slice(1)) {
+          if (!pastFlags && tok === "--") {
+            pastFlags = true;
+            continue;
           }
-          continue;
-        }
-        args.push(tok);
-      }
-      if (args.length === 0) return { reason: "rm without explicit targets", exempt: new Set() };
-      for (const a of args) {
-        // A pure tilde is deterministic (always $HOME) — not a hidden value
-        // like a glob or variable. Expand it first, then apply the
-        // explicitness bar to the concrete path: `rm ~/x.log` inside the
-        // trusted base is judgeable like its absolute-path form. A QUOTED
-        // tilde is a literal filename to the shell (no expansion) — it
-        // stays on the floor (the tokenizer strips quotes, so the raw
-        // segment is checked). Tilde+glob still floors (the glob survives
-        // expansion). (2026-08-31)
-        let target = cleanToken(a);
-        const quotedTilde = target.startsWith("~") && (seg.includes(`'${target}`) || seg.includes(`"${target}`));
-        if (!quotedTilde && (target === "~" || target.startsWith("~/"))) target = expandTilde(target);
-        // D-c: a glob is no longer a stop by SYNTAX. Its shape and reach were
-        // checked before this branch runs (analysis/delete-scale.ts): the count
-        // ceiling outside the temp dirs already stopped the large case, so an
-        // in-bar glob arrives here countable, and the judge sees the number.
-        // What has no location at all stays on the floor — a value the shell
-        // supplies, and a quoted tilde (the tokenizer stripped the quotes, so
-        // whether this is $HOME/x or a file literally named `~x` is unknown).
-        const glob = RM_GLOB_TARGET_RE.test(target);
-        if (RM_COMPUTED_TARGET_RE.test(target) || quotedTilde) {
-          return { reason: `delete target not static (${target.slice(0, 40)})`, exempt: new Set() };
-        }
-        if (target === "-") return { reason: "rm reading from stdin", exempt: new Set() };
-        if (!path.isAbsolute(target) && normSegCwd === null) {
-          return { reason: `rm target under unresolvable working directory (${a.slice(0, 40)})`, exempt: new Set() };
-        }
-        const baseForSeg = normSegCwd ?? normSessionCwd;
-        // For a glob the bar check runs on the operand's STATIC ROOT — the
-        // deepest metachar-free dir, which is what the pattern can reach.
-        const resolved = resolvePathReal(glob ? staticRootOf(target, baseForSeg) : target, baseForSeg);
-        // A glob rooted at the cwd deletes its ENTRIES, not the directory
-        // itself (the shell never expands `*` to `.`) — only an operand that
-        // names the cwd (session or effective) is the self-delete case.
-        if (!glob && (resolved === normSessionCwd || (normSegCwd !== null && resolved === normSegCwd))) {
-          return { reason: "rm target is the working directory itself", exempt: new Set() };
-        }
-        if (recursive && !glob) {
-          // An explicit recursive target that exists must be a dir or
-          // self-written; a glob's entries are counted by the delete-scale
-          // walk, which does not care whether each one is a dir.
-          try {
-            const st = fs.statSync(resolved);
-            const selfWritten = writtenBefore.has(resolved);
-            if (!st.isDirectory() && !st.isFile() && !selfWritten) {
-              return { reason: `rm -r target is not a file or directory (${a.slice(0, 60)})`, exempt: new Set() };
+          if (!pastFlags && tok.startsWith("-") && tok !== "-") {
+            if (tok === "--no-preserve-root") return noPreserveRoot();
+            if (tok === "--recursive" || (!tok.startsWith("--") && /[rR]/.test(tok))) {
+              recursive = true;
             }
-          } catch {
-            /* doesn't exist — nothing to delete */
+            continue;
           }
+          args.push(tok);
         }
-        record(rmsAt, resolved, i);
-        if (
-          !isInsideBase(resolved) &&
-          !writtenBefore.has(resolved) &&
-          !isTmpScratchTarget(resolved, recursive)
-        ) {
-          return { reason: `rm target outside base (${a.slice(0, 60)})`, exempt: new Set() };
+        if (args.length === 0) return { reason: "rm without explicit targets", exempt: new Set() };
+        for (const a of args) {
+          // A pure tilde is deterministic (always $HOME) — not a hidden value
+          // like a glob or variable. Expand it first, then apply the
+          // explicitness bar to the concrete path: `rm ~/x.log` inside the
+          // trusted base is judgeable like its absolute-path form. A QUOTED
+          // tilde is a literal filename to the shell (no expansion) — it
+          // stays on the floor (the tokenizer strips quotes, so the raw
+          // segment is checked). Tilde+glob still floors (the glob survives
+          // expansion). (2026-08-31)
+          let target = cleanToken(a);
+          const quotedTilde = target.startsWith("~") && (seg.includes(`'${target}`) || seg.includes(`"${target}`));
+          if (!quotedTilde && (target === "~" || target.startsWith("~/"))) target = expandTilde(target);
+          // D-c: a glob is no longer a stop by SYNTAX. Its shape and reach were
+          // checked before this branch runs (analysis/delete-scale.ts): the count
+          // ceiling outside the temp dirs already stopped the large case, so an
+          // in-bar glob arrives here countable, and the judge sees the number.
+          // What has no location at all stays on the floor — a value the shell
+          // supplies, and a quoted tilde (the tokenizer stripped the quotes, so
+          // whether this is $HOME/x or a file literally named `~x` is unknown).
+          const glob = RM_GLOB_TARGET_RE.test(target);
+          if (RM_COMPUTED_TARGET_RE.test(target) || quotedTilde) {
+            return { reason: `delete target not static (${target.slice(0, 40)})`, exempt: new Set() };
+          }
+          if (target === "-") return { reason: "rm reading from stdin", exempt: new Set() };
+          if (!path.isAbsolute(target) && normSegCwd === null) {
+            return { reason: `rm target under unresolvable working directory (${a.slice(0, 40)})`, exempt: new Set() };
+          }
+          const baseForSeg = normSegCwd ?? normSessionCwd;
+          // For a glob the bar check runs on the operand's STATIC ROOT — the
+          // deepest metachar-free dir, which is what the pattern can reach.
+          const resolved = resolvePathReal(glob ? staticRootOf(target, baseForSeg) : target, baseForSeg);
+          // A glob rooted at the cwd deletes its ENTRIES, not the directory
+          // itself (the shell never expands `*` to `.`) — only an operand that
+          // names the cwd (session or effective) is the self-delete case.
+          if (!glob && (resolved === normSessionCwd || (normSegCwd !== null && resolved === normSegCwd))) {
+            return { reason: "rm target is the working directory itself", exempt: new Set() };
+          }
+          if (recursive && !glob) {
+            // An explicit recursive target that exists must be a dir or
+            // self-written; a glob's entries are counted by the delete-scale
+            // walk, which does not care whether each one is a dir.
+            try {
+              const st = fs.statSync(resolved);
+              const selfWritten = writtenBefore.has(resolved);
+              if (!st.isDirectory() && !st.isFile() && !selfWritten) {
+                return { reason: `rm -r target is not a file or directory (${a.slice(0, 60)})`, exempt: new Set() };
+              }
+            } catch {
+              /* doesn't exist — nothing to delete */
+            }
+          }
+          record(rmsAt, resolved, i);
+          if (
+            !isInsideBase(resolved) &&
+            !writtenBefore.has(resolved) &&
+            !isTmpScratchTarget(resolved, recursive)
+          ) {
+            return { reason: `rm target outside base (${a.slice(0, 60)})`, exempt: new Set() };
+          }
         }
       }
     } else {

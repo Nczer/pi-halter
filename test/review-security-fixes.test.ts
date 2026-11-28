@@ -106,6 +106,29 @@ describe("dspa-gate: checkRmTargets hardening", () => {
     const r = await checkDspaGate(bashPd("rm -- -rf", workDir), createStore());
     expect(r.ok).toBe(true);
   });
+
+  it("checks every rm stage in a pipeline, not just the first", async () => {
+    const victim = path.join(outsideDir, "second-stage.txt");
+    fs.writeFileSync(victim, "keep");
+    const r = await checkDspaGate(
+      bashPd(`rm safe.txt | rm -f "${victim}"`, workDir),
+      createStore(),
+    );
+    expect(r.ok).toBe(false);
+    // Which layer stopped it is the point: the old code parsed only the FIRST
+    // rm stage, saw `safe.txt` (inside) and let the segment through to the
+    // generic outside-path bar. A `rm target outside base` reason means the
+    // second stage was examined by the rm check itself.
+    if (!r.ok) expect(r.reason).toMatch(/^rm target outside base/);
+  });
+
+  it("does not exempt piped shell-interpreter wrappers during rm carve-out", async () => {
+    const r = await checkDspaGate(
+      bashPd(`echo hi | timeout 60 sh -c 'rm -rf /var/lib/foo'; rm safe.txt`, workDir),
+      createStore(),
+    );
+    expect(r.ok).toBe(false);
+  });
 });
 
 describe("dspa-gate: egress & loopback hardening", () => {
