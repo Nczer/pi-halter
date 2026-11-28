@@ -4,9 +4,12 @@
  * The problem it fixes (measured 2026-11-29 on the live judge ledger): a bash
  * command that executes a file script always escalates to stage 2, and stage 2
  * is uncached, so the SAME script text is sent to the model again on every
- * run. The last 260 bash ledger rows held 41 script runs; one test file was
- * sent 8 times at 81 KB, a 122 KB app.js 3 times — ~1 MB of prompt bytes that
- * re-litigated a verdict the session had already made.
+ * run. Measured on the live decision ledger (2026-11-28, 1731 bash rows): 140
+ * of them execute an untrusted local script — 144 script runs over 52 distinct
+ * paths; off the session's scratch, 18 scripts and 80 runs, i.e. 62 re-sends
+ * and 3.9 MB of script text that re-litigated a verdict the session had
+ * already made. The distribution is a few files: a build tool 41× at 66 KB, one
+ * test file 8 times at 81 KB, a 122 KB app.js 3 times.
  *
  * The reuse rule: stage 2 of a script-bearing command first asks this cache.
  * The key is the model plus the WHOLE judgment input — command, cwd, segments,

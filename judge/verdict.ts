@@ -266,11 +266,12 @@ async function runJudgeStage(
 
     // D32: a script-bearing command always escalates to stage 2, and stage 2
     // is uncached — so the same script text used to go out (and be re-verdicted)
-    // on every run: 41 script runs in the last 260 bash ledger rows, one test
-    // file sent 8× at 81 KB. Ask the session's script cache before spending a
-    // call. ONLY the model call is reused — the D19 write bar, the D31 read
-    // feed, the ledger lines and the counters all still run on this pass, on
-    // the stored verdict.
+    // on every run: the live ledger (2026-11-28, 1731 bash rows) holds 144 script
+    // runs over 52 paths — off scratch, 80 runs of which 62 are re-sends; one test
+    // file 8× at 81 KB, a build tool 41× at 66 KB. Ask the session's script cache
+    // before spending a call. ONLY the model call is reused — the D19 write bar,
+    // the D31 read feed, the ledger lines and the counters all still run on this
+    // pass, on the stored verdict.
     const modelStr = `${model.provider}/${model.id}`;
     const scriptKey =
       stage === 2 && dspaMode && !deps.forceFresh &&
