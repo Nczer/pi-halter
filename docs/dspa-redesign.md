@@ -1445,6 +1445,18 @@ spec above, and one part of it still open.
   four call sites (three in `analysis/command-analysis.ts`, one in
   `gate/dspa-gate.ts`) pass it. NO COMMAND TEXT, NO BINDING — a caller that
   withholds the text gets today's `unknown`.
+- **The counterfactual above is confounded (measured on 4.4.0).** Every one
+  of the 15 evidence commands is a `cd "$C" || exit 1` spelling, and the
+  `||` is a second, independent cause of the marker: with the fold in,
+  `C=/abs; cd "$C" || exit 1; rg foo V1.txt` still ends with
+  `effectiveCwds = [cwd, null, null]` and `V1.txt` marked — and so does the
+  fully literal `cd /abs || exit 1; rg foo V1.txt`, which no fold can touch.
+  What the fold frees is the chain-free spelling (`cd "$C"`, `cd "$C/sub"`,
+  `cd "$C" && …`). The defensive idiom needs its own rule, and a sound one is
+  available: when the `||` side TERMINATES the shell (`exit`, `return`), the
+  later segments of that shell run only if the cd succeeded, so its base is
+  definite — D7's ambiguity is about a right side that goes on running
+  (`|| echo`, `|| true`: measured still unbounded, correctly).
 - **Still open.** The second site — anchoring `unresolvedFact`'s miss with a
   folded leading `$NAME` so it becomes grantable and skips a resolver round —
   is NOT implemented, and `provableArgv0Name`'s proof core has not been
