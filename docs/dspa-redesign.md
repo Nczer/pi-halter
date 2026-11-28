@@ -1875,6 +1875,84 @@ verdict, keep-set only under one, tier-2 body unchanged) and
 `test/prompt-flow.test.ts` (the wiring: the builder's `underVerdict` argument is
 `true` with a verdict on the fall-through, `false` on a bare stop). Suite 4838.
 
+### D31. The read bar faces the judge's locations too (2026-11-29)
+
+**The hole.** Every read the gate stops on comes from a location the *floor*
+derived: `analyzeCommand` names a path, it is outside cwd/allow-list, the
+gate stops. A read the floor never derived is invisible to that stop — the
+judge sees it in stage 2 and says nothing binding, so the command runs with
+no bar and no prompt. `judgeWriteOutside` (D19) already closed the same hole
+on the write side; reads had no equivalent.
+
+**The decision: strict only.** The judge's reported locations may ADD a stop;
+they may never remove one. The allow direction was measured and rejected:
+
+- the *reason* side of the decision log (`.log/decisions.jsonl`) puts the
+  whole ceiling of a "judge may allow" feed at **6 of 102 bash prompts**
+  (`unresolved $f`, `unresolved $mk`, `unresolved $C`, one `mk=$(rg …)` form):
+  unresolved tokens stop at the gate *before* the judge is consulted, so a
+  judge-driven allow can only ever rescue that one class — and each of its
+  rows still describes a command whose location the floor could not name;
+- the judge's measured failure mode is **over**-attribution (below), which in
+  the allow direction is a false ALLOW on a command with no operational
+  history. Strict fails *safe*: an over-attribution costs one extra prompt.
+
+**Input = `floorMisses`, not the raw report.** `judgePathLogFields`
+(`judge/paths.ts`) already subtracts two things before writing the ledger: a
+path the stage-2 report echoes from the session context (`contextMisses` —
+18 of 53 `kind:"paths"` rows at 4.8.0 contain one, so the echo is the single
+most common false location) and an invented join onto a known dir. Consuming
+`floorMisses` keeps enforcement and the ledger describing the same set. It is
+also why this never goes through a `MissFact`: a miss is precisely what
+`tryIntentOverMiss` lets a verdict clear, and a stop the judge produced must
+not be its own witness.
+
+**Two drops.** `/[<>]/` templates (`/proc/<pid>/status`) and root-or-empty
+names. Both survive `sanitizeDirs` (which only rejects a leading `<`), and
+neither can ever be admitted by a grant — a stop with no way out is a bug, not
+a safety property.
+
+**Measured on the 4.8.0 ledger** (`.log/judge.jsonl`, the 77 rows present
+before this change: 53 `kind:"paths"` rows, 225 reported paths, replayed
+through `makeManualBar(createStore(), row.cwd)`): 26 `floorMisses` entries in
+12 rows (19 distinct location strings) → **7 would stop / 19 already in-bar**,
+from **4 distinct locations**, each named by a real operand:
+`/home/nczer/.venv/bin/python`, `/mnt/Ndr/node_modules/.bin/vitest` (both the
+argv0/install-tree class queue item 10 handles properly),
+`/mnt/Ndr/ab/pj3-pre.json` (an env-var value), and
+`/mnt/Fast/Pi/agent-ext-snapshots-repo.git` ×4 (a bare `git --git-dir=`).
+136 of the 225 reported paths still exist on disk; the rest are `/tmp` scratch
+the session deleted, `/proc/<pid>` templates, and one dead pid's `/proc` dir —
+artifacts of time passing, not invented locations. (Command-text traceability
+cannot be measured this way: 44 of the 53 rows are `cmdCut` truncations, so
+only 61/225 report strings still appear literally in the logged command.)
+The cost of the asymmetry is therefore **7 extra prompts across 53 judged
+commands**, and the
+known false-positive shape is a path named in the command text but never
+opened (a comment or a string literal) — `namedInCommand` keeps it a floor
+miss in 3.49.0, so it becomes a stop. Fails safe: one prompt.
+
+**Wiring.** `judgeReadOutside(pd, store, report, ctx)` (`gate/dspa-gate.ts`)
+→ `readOutsideStop` in `tryDspaAutoAllow` (`gate/fallthrough.ts`), inside the
+`approve && low|medium` block *after* `writeOutsideStop`, so the write bar wins
+when both fire; the stop is `advisory: true, stopClass: "outside-base"`,
+reason `outside base (judge: <dirs>)`, and it carries `readOutside` on the
+`DspaGateResult` next to `writeOutside`. `ui/prompt-flow.ts` injects those
+dirs into the prompt's read tier, and the retry path re-computes the same
+function on its fresh stage-2 report so a re-run cannot auto-allow past a
+location the first pass would have stopped on.
+
+**Dead end fixed on the way (D19 / D-h).** A judge-reported write the
+*analysis* never flagged reached the prompt with `outsideWriteDirs` set but
+`needsWriteApproval` false — no `Allow writes` tier, ungrantable every run.
+`grantDecision` now sets both flags for both classes.
+
+**One accepted limit.** The retry re-renders the prompt *body* only, so a
+dir newly named there cannot be granted in place. The next identical run stops
+in the gate pass, where the grant tier does render; that is the path the
+operator ends up on, and the reason the retry's `allows` requires
+`readOutside.length === 0` rather than trying to be clever.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
