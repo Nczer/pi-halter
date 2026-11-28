@@ -359,6 +359,43 @@ describe("intent guards over an unanchored miss", () => {
     expect(intentGuardFaults(m, [], { resolved: inBar, inBar: bar })).toEqual([]);
   });
 
+  // 4.3.0: the TOKENLESS miss. A `cd $D` leaves `<unresolved-cwd>` behind as
+  // the location of every path taken under the unknown base; no shell word
+  // names it, so the per-token resolver can never answer it and the command
+  // prompted every run for a read inside the read bar. The report answers it
+  // — only when the judge's whole picture is inside the bar.
+  const markerFacts = async (command: string) =>
+    (await facts(command)).filter((f) => f.token.startsWith("<unresolved"));
+
+  it("4.3.0: a marker miss is answered by a wholly in-bar report", async () => {
+    const m = await markerFacts("cd $D && cat notes.md");
+    expect(m.length).toBeGreaterThan(0);
+    expect(m.map((f) => [f.kind, f.role])).toEqual([["unresolved", "read"]]);
+    // No report: fail closed, as every other miss.
+    expect(intentGuardFaults(m, [], { inBar: bar })).toHaveLength(1);
+    // A report inside the bar is the location authority.
+    expect(intentGuardFaults(m, [`${CWD}/notes.md`], { inBar: bar })).toEqual([]);
+    // A report with anything outside the bar is not.
+    expect(
+      intentGuardFaults(m, [`${CWD}/notes.md`, canon("/Users/u/Strata/other.md")], { inBar: bar }).join(),
+    ).toContain("outside the read bar");
+  });
+
+  it("4.3.0: a marker miss with a WRITE role never rides the report (D-g)", async () => {
+    const m = await markerFacts("cd $D && echo hi > out.txt");
+    expect(m.length).toBeGreaterThan(0);
+    expect(
+      intentGuardFaults(m, [`${CWD}/out.txt`], { inBar: bar }).join(),
+    ).toContain("write effect at an unnamed location");
+  });
+
+  it("4.3.0: the report never answers a bare `$fi` — attribution stays per token", async () => {
+    const m = await facts("cat $fi");
+    expect(intentGuardFaults(m, [`${CWD}/notes.md`], { inBar: bar })).toEqual([
+      "unanchored location unanswerable ($fi)",
+    ]);
+  });
+
   it("attribution is per token: another token's answer never vouches for this one", async () => {
     // `cat $fi notes.md` — the flat stage-2 report names notes.md; §4.2's
     // omission hole is exactly that name standing in for $fi.
@@ -416,6 +453,31 @@ describe("intent guards over an unanchored miss", () => {
     await run("cat $fi", null, null);
     expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
     expect(pathResolver.resolveUnresolvedPaths).not.toHaveBeenCalled();
+  });
+
+  // 4.3.0, end to end: the tokenless miss. `<unresolved-cwd>` is not a shell
+  // word, so the resolver could never answer it and the read prompted on every
+  // run; the report inside the read bar now settles it — and the unknown
+  // location is still recorded, so the parser-gap probe keeps seeing it.
+  it("4.3.0 e2e: an unresolvable cd whose reads all land in the read bar runs, and records the unknown", async () => {
+    await run("cd $D && cat notes.md", null,
+      verdict({ paths: [canon(`${CWD}/notes.md`), canon(`${CWD}/other.md`)] }));
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+    expect(unres()).toEqual([
+      expect.objectContaining({
+        token: "<unresolved-cwd>",
+        missKind: "unresolved",
+        outcome: "intent-allowed",
+        decision: "auto-allow",
+        judgePaths: [canon(`${CWD}/notes.md`), canon(`${CWD}/other.md`)],
+      }),
+    ]);
+  });
+
+  it("4.3.0 e2e: the same shape with a RELATIVE write still prompts", async () => {
+    await run("cd $D && echo hi > out.txt", null, verdict({ paths: [canon(`${CWD}/out.txt`)] }));
+    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
+    expect(String(unres()[0].guard)).toContain("write effect at an unnamed location");
   });
 });
 

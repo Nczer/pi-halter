@@ -193,6 +193,50 @@ Evidence for why the guards are not optional — the sampled judge path report
 `/proc/0/smaps_rollup`; the mangled URL above; and one payload reporting 2 of
 5 dirs. Precision is demonstrably poor; recall is unmeasured.
 
+**§4.2 amendment (4.3.0, two live prompts) — a miss that names no shell token
+is answered by the report, and only by a wholly in-bar one.** `<unresolved-cwd>`
+is not a variable. It is what a `cd $VAR` leaves behind when the cd target is not
+statically knowable (`d7ResolveSentinel`, `bounds.unbounded`), and every path the
+command takes under that unknown base collapses to it. The rule above requires an
+unanchored miss to be answered by the path resolver's **per-token** entry — but
+this miss has no token: it names a *base*, not a word in the command text, so the
+resolver was never asked about it and its entry is empty by construction. Every
+such command prompted on every run. Measured live 2026-11-28 on a read-only audit
+under `~/.pi` (an always-allowed read, `config/path-rules.ts:allowedReadPaths`):
+stage 2 returned `APPROVE (low)` and the prompt still rendered, its entire content
+the marker plus an unresolved token the LLM had already placed in `~/.pi` — a
+second row for the same place.
+
+The report is admissible for that one shape, under three constraints: the miss's
+token is **itself a marker** (a bare `$fi` still owes its own per-token answer —
+the attribution rule above is unchanged, and pinned by test), its **role is
+read**, and **every** dir of the sanitized report lands inside the manual read
+bar: the judge vouches for its whole picture, not for the convenient line. Manual
+mode is untouched by construction — `MissAnswers` exists only on the dspa intent
+path — so the manual floor keeps prompting, which is the asymmetry the operator
+asked for. The unknown location is still written to the unresolved ledger
+(`outcome: "intent-allowed"`, `judgePaths` = the dirs that answered it), so the
+parser-gap probe keeps counting what it used to be asked about.
+
+The shape that made this dangerous, and the fix shipped with it: under an
+unbounded cwd a **relative write operand** (`cd $D && echo hi > out.txt`) lands
+under that very marker, and the parse mints no `writePaths` entry for it — so
+neither the `writePaths` test nor `redirectTargets` can link target to marker
+(`out.txt` vs `<unresolved-cwd>`) and `unresolvedFact` filed the fact as a *read*.
+Without a correction the new answer would auto-allow a write to a location the
+floor cannot name. `unresolvedFact` now links them by shape: any relative (or
+marker-bearing) write operand makes a cwd-marker fact a **WRITE** fact, which §4.1
+refuses to judge; an absolute operand (`> /tmp/x`) sits under no unknown base and
+leaves the read role alone. Both directions are pinned, gate-level and e2e.
+
+The renderer half of the same two prompts: a location is printed once. Every path
+under an unresolvable cd collapses to `<unresolved-cwd>` in the `· outside cwd:`
+dir list, which restates the `· unresolved:` row once the judge has placed every
+read in the read bar — that marker now drops (a marker with a path tail, and every
+marker on the write side, still print). Two passes reporting the same signal
+word-for-word (`shell output redirection (can overwrite files)` from the stage and
+from the risk evaluator) now render one line.
+
 ## 5. Read-bar reality check (why "let the judge name it" is not enough alone)
 
 The manual read bar (`config/path-rules.ts:16`) is cwd ∪ `~/.pi` ∪ pi install

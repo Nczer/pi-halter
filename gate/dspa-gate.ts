@@ -82,7 +82,7 @@ import type {PromptData, StopClass} from "../decide/types";
 import type { Store } from "./store";
 import { analyzeCommand } from "../analysis/command-analysis";
 import { resolveOpaqueRefs } from "../analysis/var-resolution";
-import { expandTilde, shortenToken, staticPrefixOf, OPAQUE_VAR_DIR, UNKNOWN_CWD_MARKER, under, isUnresolvedPath, rememberedDirOf } from "../analysis/path-util";
+import { expandTilde, shortenToken, staticPrefixOf, OPAQUE_VAR_DIR, UNKNOWN_CWD_MARKER, under, isUnresolvedPath, isUnresolvedMarker, rememberedDirOf } from "../analysis/path-util";
 import { isPathWarnedResolved, resolvePathReal, isAllowedReadPath, isAllowedWritePath, isProjectPiPathResolved, isUnderCwd } from "../analysis/path-analysis";
 import { scriptFilePathInSegment } from "../analysis/script-payload";
 import { sanitizeJudgePaths, reportBases } from "../judge/paths";
@@ -895,6 +895,18 @@ const REMOTE_EXEC_LABEL_RE = /download & execute/;
  * notes.md, and letting that stand in for `$fi` is the omission hole §4.2
  * exists to close. An answer outside the bar keeps the stop (D-g: bars are
  * absolute); no answer at all keeps the stop (fail closed).
+ *
+ * The one exception is a miss that names NO shell token at all (4.3.0):
+ * `<unresolved-cwd>`, the location a `cd $VAR` leaves behind when the cd
+ * target is not statically knowable. There is no token to put to the path
+ * resolver, so its per-token answer can only ever be empty and the command
+ * prompts every single run for a read that lands in the read bar. Its
+ * location authority is the stage-2 report instead — accepted only when
+ * EVERY dir the judge saw is inside the read bar (the judge vouched for its
+ * whole picture, not for a convenient line of it) and only for a READ-role
+ * miss: a write at a location the floor cannot name still stops (§4.1).
+ * Manual mode never consults this — the answers object exists only on the
+ * dspa intent path — so the manual floor still prompts.
  */
 export interface MissAnswers {
   /** token → absolute dirs, from the path resolver for THIS command. */
@@ -912,7 +924,25 @@ function anchorAnswer(miss: MissFact, reported: string[], answers: MissAnswers):
     return reported.filter((p) => p === miss.prefix || p.startsWith(`${miss.prefix}/`));
   }
   const dirs = answers.resolved?.get(miss.token) ?? [];
-  if (dirs.length === 0 || !answers.inBar) return [];
+  if (dirs.length === 0) {
+    // The report may answer only a miss whose TOKEN IS A MARKER: nothing
+    // names a shell word for the resolver to be asked about. A bare `$fi`
+    // still needs its own per-token answer — a flat report that happens to
+    // live in the bar is the substitution hole §4.2 exists to close.
+    if (
+      miss.kind === "unresolved" &&
+      miss.role === "read" &&
+      isUnresolvedMarker(miss.token) &&
+      answers.inBar &&
+      reported.length > 0 &&
+      !reported.some((p) => isUnresolvedPath(p)) &&
+      reported.every((p) => answers.inBar!(p))
+    ) {
+      return reported;
+    }
+    return [];
+  }
+  if (!answers.inBar) return [];
   return dirs.every((d) => answers.inBar!(d)) ? dirs : [];
 }
 
@@ -987,12 +1017,18 @@ export function intentGuardFaults(
       if (m.prefix) {
         faults.push(`no reported path under ${m.prefix}`);
       } else {
-        const dirs = answers.resolved?.get(m.token) ?? [];
-        const outside = dirs.filter((d) => !answers.inBar?.(d));
+        // Whichever set was the candidate answer — the resolver's per-token
+        // dirs, or (tokenless marker miss) the whole report — names the dirs
+        // that kept the stop, so the guard text is never an empty list.
+        const candidate = answers.resolved?.get(m.token) ?? [];
+        const tried = candidate.length > 0 || !isUnresolvedMarker(m.token) ? candidate : reported;
         faults.push(
-          dirs.length === 0
+          tried.length === 0
             ? `unanchored location unanswerable (${m.token})`
-            : `reported path outside the read bar (${outside.slice(0, 2).join(", ")})`,
+            : `reported path outside the read bar (${tried
+                .filter((d) => !answers.inBar?.(d))
+                .slice(0, 2)
+                .join(", ")})`,
         );
       }
     }
@@ -1402,13 +1438,26 @@ export async function checkDspaGate(
   const unresolvedFact = (token: string | null, raw: string): MissFact => {
     const t = token ?? raw;
     const marker = token ? markerByToken.get(token) ?? null : null;
+    // 4.3.0: a RELATIVE write operand under an unresolvable cd lands under the
+    // very marker this fact stands for (`cd $D && echo hi > out.txt`), and the
+    // parse mints no `writePaths` entry for it — so neither the writePaths nor
+    // the redirectTargets test above can link the two: the target text is
+    // `out.txt`, the fact's token is `<unresolved-cwd>`. Link them by shape
+    // instead: any relative (or marker-bearing) write operand makes this a
+    // WRITE fact, which keeps §4.1's veto and bars the 4.3.0 report fallback.
+    // An absolute operand (`> /tmp/x`) sits under no unknown base, so it does
+    // not turn a read audit into a write.
+    const underUnknownBase =
+      redirectTargets.some((r) => !r.startsWith("/") && !r.startsWith("~")) ||
+      (analysis.writePaths ?? []).some((w) => isUnresolvedMarker(w));
     const isWrite =
       (analysis.writePaths ?? []).some(
         (w) => (marker !== null && w.includes(marker)) || w.includes(t),
       ) ||
       redirectTargets.some(
         (r) => r.includes(t) || (marker !== null && r.includes(marker)),
-      );
+      ) ||
+      ((t === UNKNOWN_CWD_MARKER || t.startsWith(`${UNKNOWN_CWD_MARKER}/`)) && underUnknownBase);
     return {
       kind: "unresolved",
       token: t,
