@@ -17,6 +17,7 @@ import path from "node:path";
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { checkDspaGate } from "../gate/dspa-gate";
 import { createStore, store } from "../gate/store";
+import { recordDspaAutoAllowed, recordDspaStop, getDspaStats, resetDspa } from "../modes/dspa-mode";
 import { loadPlugins } from "../plugins/loader";
 import { handleFile, buildEditAfterView } from "../handlers";
 import { buildSessionContext } from "../judge/session-context";
@@ -128,6 +129,21 @@ describe("dspa-gate: checkRmTargets hardening", () => {
       createStore(),
     );
     expect(r.ok).toBe(false);
+  });
+});
+
+describe("dspa-mode: stats stay model-scoped through unattributed auto-allows", () => {
+  it("recordDspaAutoAllowed(null, ...) preserves model-scoped DSPA counters", () => {
+    resetDspa();
+    recordDspaAutoAllowed("qwen3", "bash: ls");
+    recordDspaStop("gate", "qwen3");
+    recordDspaAutoAllowed(null, "edit: src/a.ts");
+    recordDspaAutoAllowed("qwen3", "bash: pwd");
+    const stats = getDspaStats();
+    expect(stats.model).toBe("qwen3");
+    expect(stats.autoAllowed).toBe(3);
+    expect(stats.gate).toBe(1);
+    resetDspa();
   });
 });
 

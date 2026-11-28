@@ -748,7 +748,7 @@ export async function tryDspaAutoAllow(
       kind: "auto-allow",
       reason: "dspa: in-cwd file write auto-allowed (judgeInCwdWrites=false)",
     }, { mode: "dspa" });
-    recordDspaAutoAllowed("in-cwd", pdTargetLabel(pd));
+    recordDspaAutoAllowed(null, pdTargetLabel(pd));
     updateDspaWidget(ctx);
     return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: null, stage: null } };
   }

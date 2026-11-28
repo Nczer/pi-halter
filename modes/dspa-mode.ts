@@ -141,9 +141,12 @@ export function setDspaJudging(stage: 1 | 2 | null, ctx: ExtensionContext): void
   updateDspaWidget(ctx);
 }
 
-/** Record one auto-allowed operation. A model change resets the counters. */
-export function recordDspaAutoAllowed(m: string, target: string): void {
-  if (model !== m) switchModel(m);
+/** Record one auto-allowed operation. A model change resets the counters;
+ *  `null` means an allow no judge model decided (the in-cwd write fast-path):
+ *  it counts, but it never switches the stats to a fake model and so never
+ *  wipes the counters of the judge that is actually running. */
+export function recordDspaAutoAllowed(m: string | null, target: string): void {
+  if (m !== null && model !== m) switchModel(m);
   autoAllowed++;
   // Flatten newlines: the widget line array is one element per screen row;
   // an embedded \n makes the terminal wrap mid-row and desyncs the TUI diff.
