@@ -10,7 +10,7 @@ import { dspaRetryApproved, dspaStopClass, dspaStopTag, judgeLedgerFields } from
 import { resolveUnresolvedPaths, type ResolutionMap } from "../judge/path-resolver";
 import { isDspatActive, recordDspatOutcome, updateDspatWidget } from "../modes/dspat-mode";
 import type {JudgeResult} from "../judge/judge";
-import { judgeWriteOutside, makeManualBar } from "../gate/dspa-gate";
+import { judgeWriteOutside, judgeReadOutside, makeManualBar } from "../gate/dspa-gate";
 import { isPositionalRef } from "../analysis/path-util";
 import { shortenHomeInText } from "./path-display";
 import type { DspaFallthrough } from "../gate/fallthrough";
@@ -141,6 +141,15 @@ export async function showPrompt(
     pd.type === "bash" && dspa && !dspa.gate.ok
       ? (dspa.gate.writeOutside ?? []).filter((d) => d !== "/" && !d.startsWith("<"))
       : undefined;
+  // D31: the read-side twin — a location the stage-2 judge named that the
+  // floor never derived, outside the manual read bar. These join the prompt
+  // data's READ tier (`Always (paths)` grants them), unlike the write dirs
+  // above; the stop names them so the grant is one click, and the next
+  // identical run re-reports the same dir now in-bar and passes.
+  const readGrantDirs =
+    pd.type === "bash" && dspa && !dspa.gate.ok
+      ? (dspa.gate.readOutside ?? []).filter((d) => d !== "/" && !d.startsWith("<"))
+      : undefined;
   /** The credential floor stopped this run and named the one directory it can
    *  be accredited for (gate/accreditation.ts). Needs no filtering here: the
    *  gate never names the root (nothing but the root in common → no offer) and
@@ -154,12 +163,27 @@ export async function showPrompt(
   // identical command prompts again every run (D-g is not violated: the bar
   // still moves only on an explicit click, and the label says Write).
   const grantDecision: Decision =
-    writeGrantDirs?.length && pd.type === "bash"
+    pd.type === "bash" && (writeGrantDirs?.length || readGrantDirs?.length)
       ? {
           ...decision,
           promptData: {
             ...pd,
-            outsideWriteDirs: [...new Set([...(pd.outsideWriteDirs ?? []), ...writeGrantDirs])],
+            ...(writeGrantDirs?.length
+              ? {
+                  outsideWriteDirs: [...new Set([...(pd.outsideWriteDirs ?? []), ...writeGrantDirs])],
+                  // The bar moved because of a location only the report saw,
+                  // so the analysis' own flag cannot be true: the tier (and
+                  // its `Allow writes` option) would otherwise never render,
+                  // and the stop would have no way out but Yes/No every run.
+                  needsWriteApproval: true,
+                }
+              : {}),
+            ...(readGrantDirs?.length
+              ? {
+                  outsideDirs: [...new Set([...(pd.outsideDirs ?? []), ...readGrantDirs])],
+                  needsPathApproval: true,
+                }
+              : {}),
           },
         }
       : decision;
@@ -356,11 +380,19 @@ export async function showPrompt(
             if (dspa.stage === 1 && dspa.verdict) logJudgeDiff(pd, "dspa", dspa.verdict, v2);
             // D19: no judge verdict may auto-allow a write outside the manual write bar.
             const writeOutside = judgeWriteOutside(pd, store, v2?.writes);
+            // D31: nor on a location the report names that the read bar does
+            // not admit. Known limit, recorded in D31: the retry re-renders
+            // this prompt's BODY, so its option list is the one built before
+            // the retry — the newly named dirs cannot be granted in place.
+            // The next identical run shows them properly (it stops in the
+            // gate pass, where the merge above applies).
+            const readOutside = judgeReadOutside(pd, store, v2?.paths, ctx);
             const allows =
               v2 &&
               v2.approve === "approve" &&
               (v2.risk === "low" || v2.risk === "medium") &&
-              writeOutside.length === 0;
+              writeOutside.length === 0 &&
+              readOutside.length === 0;
             // dspaRetryApproved writes the judge-ledger path report itself —
             // logging it here too would write the same verdict to it twice.
             if (v2 && !allows) logJudgePaths(pd, store, v2, "dspa", ctx);
@@ -402,7 +434,20 @@ export async function showPrompt(
                     stage: 2,
                     ...(v2.approve === "approve" ? { judgeSkipped: "floor-before-verdict" as const } : {}),
                   }
-                : {
+                : readOutside.length > 0
+                  ? {
+                      gate: {
+                        ok: false,
+                        advisory: true,
+                        stopClass: "outside-base",
+                        reason: `outside base (judge: ${readOutside.slice(0, 2).join(", ")})`,
+                        readOutside,
+                      },
+                      verdict: v2,
+                      stage: 2,
+                      judgeSkipped: "floor-before-verdict" as const,
+                    }
+                  : {
                     gate: dspa.gate,
                     verdict: v2,
                     stage: 2,
@@ -429,9 +474,11 @@ export async function showPrompt(
               ? undefined
               : writeOutside.length > 0
                 ? `write outside base (${writeOutside.slice(0, 2).join(", ")})`
-                : v2.approve === "approve"
-                  ? "risk > medium"
-                  : undefined;
+                : readOutside.length > 0
+                  ? `outside base (judge: ${readOutside.slice(0, 2).join(", ")})`
+                  : v2.approve === "approve"
+                    ? "risk > medium"
+                    : undefined;
             const block = v2
               ? judgeVerdictBlock(v2, 2, verdictNote)
               : `· call again — stage 2 produced no verdict (${judgeFailPhrase(o2) || "no verdict returned"})`;

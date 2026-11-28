@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type {Decision, PermissionRequest, PromptDecision} from "../decide/types";
+import type {BashPromptData, Decision, PermissionRequest, PromptDecision} from "../decide/types";
 
 const { judgeStatusMock, verdictMock, promptSpy, resolverMock, pathsRulesMock, stage2Mock, failMock, packetMock, buildArgsMock } = vi.hoisted(() => ({
   judgeStatusMock: vi.fn(),
@@ -557,6 +557,45 @@ describe("credential stop: the accreditation offer and its click", () => {
   });
 });
 
+// D31 (docs/dspa-redesign.md): a stop the judge's own location report caused
+// has to be grantable. The analysis flagged no path (that is the whole point
+// of a blind spot), so the tier would otherwise never render and the operator
+// would face the same stop every run with nothing but Yes/No. What the FLOW
+// owes the builder is the dirs plus the flag that renders them; the tier
+// itself is pinned in test/prompt-builder.test.ts.
+describe("D31: the judge-location stops hand the prompt their grant dirs", () => {
+  const fakeStore = { isInsideAllowedDir: () => false } as never;
+  const args = () => buildArgsMock[buildArgsMock.length - 1][0] as { promptData: BashPromptData };
+
+  beforeEach(() => { buildArgsMock.length = 0; });
+
+  it("outside base (judge: X) → X joins the read tier and needsPathApproval is set", async () => {
+    const dspa = {
+      gate: { ok: false, advisory: true, stopClass: "outside-base", reason: "outside base (judge: /opt/nowhere-xyz)", readOutside: ["/opt/nowhere-xyz"] },
+      verdict: null, stage: null,
+    } as unknown as DspaFallthrough;
+    await showPrompt(bashDecision(), ctx, fakeStore, dspa);
+    expect(args().promptData.outsideDirs).toEqual(["/opt/nowhere-xyz"]);
+    expect(args().promptData.needsPathApproval).toBe(true);
+  });
+
+  it("write outside base (judge: X) → X joins the WRITE tier with its flag (D19 had the same dead end)", async () => {
+    const dspa = {
+      gate: { ok: false, advisory: true, stopClass: "write-outside-base", reason: "write outside base (/opt/nowhere-xyz)", writeOutside: ["/opt/nowhere-xyz"] },
+      verdict: null, stage: null,
+    } as unknown as DspaFallthrough;
+    await showPrompt(bashDecision(), ctx, fakeStore, dspa);
+    expect(args().promptData.outsideWriteDirs).toEqual(["/opt/nowhere-xyz"]);
+    expect(args().promptData.needsWriteApproval).toBe(true);
+  });
+
+  it("a gate that passed hands nothing over (no invented tier)", async () => {
+    await showPrompt(bashDecision(), ctx, fakeStore, { gate: { ok: true }, verdict: null, stage: null } as unknown as DspaFallthrough);
+    expect(args().promptData.outsideDirs).toEqual([]);
+    expect(args().promptData.needsPathApproval).toBe(false);
+  });
+});
+
 describe("Judge again wiring (dspa fall-through)", () => {
   const request: PermissionRequest = { type: "bash", command: "rm -rf /tmp/test", cwd: "/home/user/project" };
   const defer1 = { model: "llama-cpp/qwen", explanation: "E.", approve: "defer" as const, risk: "low" as const, reason: "r", latencyMs: 10, cached: false };
@@ -610,6 +649,26 @@ describe("Judge again wiring (dspa fall-through)", () => {
     expect(r).toEqual({ autoAllowed: true, body: null });
     expect(getDspaStats().autoAllowed).toBe(before + 1);
     expect(notify).toHaveBeenCalled();
+  });
+
+  it("retry: a report naming an out-of-bar location does NOT auto-allow (D31)", async () => {
+    // The retry re-runs stage 2 in place; its fresh report is the only
+    // location evidence there is, so the read bar faces it like everywhere
+    // else. The named dir cannot be granted in this re-rendered body (D31's
+    // one known limit); the next identical run stops in the gate pass, where
+    // the grant tier renders (the test above).
+    stage2Mock.mockResolvedValue({ model: "llama-cpp/qwen", explanation: "E2.", approve: "approve", risk: "low", reason: "r2", latencyMs: 10, cached: false, paths: ["/opt/nowhere-xyz/out.csv"] });
+    const d = bashDecision() as { kind: "prompt"; promptData: BashPromptData };
+    // A floor that derived no location of its own (the blind-spot shape).
+    d.promptData.analysis = {
+      paths: [], prompt: { outsidePaths: [], unresolved: [] }, effectiveCwds: [], writePaths: [], segments: [], signatures: [],
+    } as never;
+    const before = getDspaStats().autoAllowed;
+    await showPrompt(d as Decision, ctx, { isInsideAllowedDir: () => false, getConfirmedResolution: () => null } as never, fallthrough({ ok: true }, defer1, 1, "stage 2 unavailable"), request);
+    const r = await retryArg()!.retry();
+    expect(r.autoAllowed).toBe(false);
+    expect(getDspaStats().autoAllowed).toBe(before);
+    expect(String(r.body)).toContain("outside base (judge: /opt/nowhere-xyz)");
   });
 
   it("retry() with an over-authority verdict → replacement body, still prompting", async () => {

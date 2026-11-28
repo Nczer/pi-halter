@@ -488,6 +488,80 @@ describe("D19: same-pass write bar on the stage-2 report", () => {
   });
 });
 
+// ── D31 (docs/dspa-redesign.md): the strict READ feed ──
+//
+// The same pass, the other side of the report: a location the stage-2 judge
+// named that the floor never derived, outside the manual read bar, stops the
+// auto-allow. `~/.pi` is config-allowed for READING (the read bar admits it),
+// so the outside location has to be a dir nothing admits — `/opt/…` here.
+describe("D31: same-pass read bar on the stage-2 report's locations", () => {
+  const OUT = "/opt/nowhere-xyz";
+  const CMD = "python3 run.py";
+
+  async function run(command: string, v1: JudgeResult | null, v2: JudgeResult | null, store?: ReturnType<typeof createStore>) {
+    const s = store ?? createStore();
+    const decision = bashDecision(command) as { kind: "prompt"; promptData: BashPromptData };
+    const pd = decision.promptData;
+    pd.analysis = await analyzeCommand(command, pd.cwd, {
+      isInsideAllowedDir: (x) => s.isInsideAllowedDir(x, "read"),
+      getConfirmedResolution: (t) => s.getConfirmedResolution(t),
+    });
+    setDspaActive(true);
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(v1);
+    vi.mocked(judgePrompt.getStage2Verdict).mockResolvedValue(v2);
+    const ctx = makeCtx();
+    const spy = vi.spyOn(decisionEngine, "decide").mockResolvedValue(decision);
+    try {
+      await gate({ type: "bash", command, cwd: pd.cwd }, ctx, s, (d, r) => rejectBash(d, r, s, ctx));
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  // Stage 1 defers, so stage 2 (the pass that reports paths) always runs.
+  const defer = () => verdict({ approve: "defer", explanation: "needs context" });
+
+  it("run 1: the report names an out-of-bar location → NO auto-allow, the outside-base stop names it", async () => {
+    await run(CMD, defer(), verdict({ paths: [`${OUT}/data.csv`] }));
+    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
+    const g = vi.mocked(promptFlow.showPrompt).mock.calls[0][3]?.gate;
+    expect(g?.ok).toBe(false);
+    if (g && !g.ok) {
+      expect(g.advisory).toBe(true);
+      expect(g.stopClass).toBe("outside-base");
+      expect(g.reason).toBe(`outside base (judge: ${OUT})`);
+      expect(g.readOutside).toEqual([OUT]);
+    }
+    expect(getDspaStats().autoAllowed).toBe(0);
+    expect(logLines()[0].dspa).toBe(`gate: outside base (judge: ${OUT})`);
+  });
+
+  it("in-bar report locations never stop it (cwd, and the config-allowed read tree)", async () => {
+    await run(CMD, defer(), verdict({ paths: ["/Users/u/project/sub/out.csv"] }));
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+    expect(getDspaStats().autoAllowed).toBe(1);
+  });
+
+  it("after a session read grant for the named dir: the identical run auto-allows (steady state)", async () => {
+    const store = createStore();
+    store.addAllowed({ readDirs: [OUT] });
+    await run(CMD, defer(), verdict({ paths: [`${OUT}/data.csv`] }), store);
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+    expect(getDspaStats().autoAllowed).toBe(1);
+  });
+
+  it("a report carrying BOTH an out-of-bar write and an out-of-bar read stops as the WRITE (the stronger fact)", async () => {
+    const PI = path.join(os.homedir(), ".pi");
+    await run(`cd ${PI} && python3 fix.py`, defer(), verdict({ writes: [`${PI}/out.txt`], paths: [`${OUT}/data.csv`] }));
+    const g = vi.mocked(promptFlow.showPrompt).mock.calls[0][3]?.gate;
+    if (g && !g.ok) {
+      expect(g.stopClass).toBe("write-outside-base");
+      expect(g.readOutside).toBeUndefined();
+    } else {
+      throw new Error("expected the write stop");
+    }
+  });
+});
+
 // D-d (docs/dspa-intent-floor.md §8 step 1): the floor's own write operands
 // face the write bar. End-to-end here — the gate-level proof is in
 // test/dspa-gate.test.ts; what this pins is that the fall-through prompt gets
@@ -1221,16 +1295,37 @@ describe("D3: granted-dir file writes are judged (dspa)", () => {
 
 describe("D13 — stage-2 path report (diagnostic log)", () => {
   it("stage-2 auto-allow logs judgePaths + floorMisses", async () => {
+    // The blind location is one the READ BAR admits (/tmp is config-allowed):
+    // a floorMiss the floor never derived, but not a scope question — so it
+    // logs and still auto-allows. Out-of-bar is D31's stop (see its block).
     await runAnalyzedGate(
       "ls /Users/u/project/target",
       verdict({ risk: "medium" }), // stage 1: no auto-allow
-      verdict({ paths: ["/Users/u/project/target", "/etc/hostname"] }),
+      verdict({ paths: ["/Users/u/project/target", "/tmp/xyz-probe/out.csv"] }),
     );
     const line = logLines().find((l) => l.kind === "auto-allow");
     expect(line).toBeDefined();
     if (!line) return;
-    expect(line.judgePaths).toEqual(["/Users/u/project/target", canon("/etc/hostname")]);
-    expect(line.floorMisses).toEqual([canon("/etc/hostname")]);
+    expect(line.judgePaths).toEqual(["/Users/u/project/target", canon("/tmp/xyz-probe/out.csv")]);
+    expect(line.floorMisses).toEqual([canon("/tmp/xyz-probe/out.csv")]);
+  });
+
+  it("an out-of-bar floorMiss no longer auto-allows (D31) — the same fields ride the stop's row", async () => {
+    await runAnalyzedGate(
+      "ls /Users/u/project/target",
+      verdict({ risk: "medium" }),
+      verdict({ paths: ["/Users/u/project/target", "/etc/hostname"] }),
+    );
+    const line = logLines().find((l) => l.kind === "auto-allow");
+    expect(line).toBeUndefined();
+    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
+    const g = vi.mocked(promptFlow.showPrompt).mock.calls[0][3]?.gate;
+    if (g && !g.ok) {
+      expect(g.stopClass).toBe("outside-base");
+      expect(g.reason).toBe(`outside base (judge: ${canon("/etc")})`);
+    } else {
+      throw new Error("expected the D31 read stop");
+    }
   });
 
   it("stage-1 auto-allow carries no path fields (stage 1 never reports)", async () => {

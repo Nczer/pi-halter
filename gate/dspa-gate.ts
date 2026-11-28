@@ -85,7 +85,7 @@ import { resolveOpaqueRefs } from "../analysis/var-resolution";
 import { expandTilde, shortenToken, staticPrefixOf, OPAQUE_VAR_DIR, UNKNOWN_CWD_MARKER, under, isUnresolvedPath, isUnresolvedMarker, rememberedDirOf } from "../analysis/path-util";
 import { isPathWarnedResolved, resolvePathReal, isAllowedReadPath, isAllowedWritePath, isProjectPiPathResolved, isUnderCwd } from "../analysis/path-analysis";
 import { scriptFilePathInSegment } from "../analysis/script-payload";
-import { sanitizeJudgePaths, reportBases } from "../judge/paths";
+import { sanitizeJudgePaths, reportBases, judgePathLogFields } from "../judge/paths";
 import type { ResolutionMap } from "../judge/path-resolver";
 import { isTrustedScriptPath } from "../config/trusted-scripts";
 import { isGlobUnverified, globUnverifiedToken, PROC_SECRET_RE } from "../analysis/credentials";
@@ -140,6 +140,10 @@ export type DspaGateResult =
        *  the fall-through prompt offers a session write grant for EXACTLY
        *  these dirs (deterministic; no LLM call needed). */
       writeOutside?: string[];
+      /** D31: locations the stage-2 judge named and the floor never derived,
+       *  outside the manual READ bar — the fall-through prompt offers a
+       *  session read grant for EXACTLY these dirs (see `judgeReadOutside`). */
+      readOutside?: string[];
       /** 3.40 (docs/dspa-intent-floor.md §3): this stop is MISS-class — every
        *  location it stopped on is unknown or opaque, so the intent pass can
        *  be asked to turn it into a location (`gate/fallthrough.ts`,
@@ -256,6 +260,54 @@ export function judgeWriteOutside(
     }
   }
   return [...new Set(out)];
+}
+
+/**
+ * D31 (docs/dspa-redesign.md): the deterministic READ bar applied to the
+ * locations the stage-2 judge named and the floor never derived. D19 fed the
+ * report's WRITES to the write bar; this feeds the rest — but only the part
+ * that is a genuine blind spot, `floorMisses` from judge/paths (report paths
+ * the floor's knowledge does not cover), which already excludes the two
+ * classes that must not move a bar: a stage-2 CONTEXT ECHO (a path from the
+ * Session context section the command never names — measured 18 of 53 paths
+ * rows in the 2026-11-28 ledger, the report's dominant defect) and a join WE
+ * invented for a folderless report.
+ *
+ * The direction is deliberate. Measured on the same ledger, the judge's
+ * failure mode is naming locations that are not there (over-attribution),
+ * never missing ones that are — so a wrong name costs one advisory stop the
+ * operator grants past or dismisses, and can never widen a scope or mint an
+ * allow (which is what the resolver's advisory-only rule, Q1, exists to
+ * prevent). Per-run like the write bar: nothing learned, nothing persisted;
+ * the next run re-reports and faces the bar fresh. Inside the manual read bar
+ * (cwd, session grants, config-allowed, trusted script) a report drops: the
+ * floor would have admitted that location anyway, so it is not a scope
+ * question. Two report shapes drop because no grant can ever admit them, and a
+ * stop with no way out is not a stop, a dead end: a TEMPLATE (`/proc/<pid>/status`,
+ * an angle-bracket component names no folder) and a word pinned only to `/`
+ * (the root is never a grant unit).
+ *
+ * Naming is `rememberedDirOf` (the file's dir, or the static prefix of a
+ * dynamic path) — the same grant unit the write bar and the prompt's
+ * `Always (paths)` tier use.
+ */
+export function judgeReadOutside(
+  pd: PromptData,
+  store: Store,
+  report: string[] | undefined,
+  ctx?: import("@earendil-works/pi-coding-agent").ExtensionContext,
+): string[] {
+  if (pd.type !== "bash" || !report?.length) return [];
+  const bar = makeManualBar(store, pd.cwd);
+  const out: string[] = [];
+  for (const p of judgePathLogFields(pd, store, report, ctx).floorMisses ?? []) {
+    if (/[<>]/.test(p)) continue;
+    if (bar(p)) continue;
+    const dir = rememberedDirOf(p);
+    if (dir === "" || dir === "/" || out.includes(dir)) continue;
+    out.push(dir);
+  }
+  return out;
 }
 
 /**

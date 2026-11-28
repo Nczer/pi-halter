@@ -18,7 +18,7 @@ import type { Store } from "./store";
 import { logDecision, logJudgeDiff, logJudgePaths, logUnresolved, type JudgeLedgerFields, type JudgeSkipped } from "./decision-log";
 import { findExecutedScript } from "../analysis/script-payload";
 import { credentialClassCleared } from "./accreditation";
-import { checkDspaGate, hasFileScriptOutsideCwd, insideManualWriteBar, judgeWriteOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
+import { checkDspaGate, hasFileScriptOutsideCwd, insideManualWriteBar, judgeWriteOutside, judgeReadOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
 import { isUnderCwd } from "../analysis/path-analysis";
 import { isAllowedCommand, isSafeSubcommand } from "../config";
 import { getFirstWord } from "../analysis/segment-helpers";
@@ -350,6 +350,35 @@ function logIntentAllowed(
       learnedDirs,
     });
   }
+}
+
+/**
+ * D31: the deterministic read bar on the same fresh report. The strict half:
+ * a location the judge named that the floor never derived, sitting outside
+ * the manual read bar, stops the auto-allow with the reason naming it — the
+ * locations class the floor has no way to see (a path only the program's own
+ * semantics reveals: `PROBE_OUT=/x/y.json vitest …`, `git --git-dir=$SNAP`,
+ * an interpreter outside the cwd). Deliberately NOT routed through a miss
+ * fact: a miss is what `tryIntentOverMiss` lets the judge clear, and a stop
+ * the judge itself produced must not be its own witness. The prompt's
+ * `Always (paths)` tier grants the named dirs, so one click reaches steady
+ * state (the next run re-reports the same dir, now in-bar, and passes).
+ */
+function readOutsideStop(
+  pd: PromptData,
+  store: Store,
+  report: string[] | undefined,
+  ctx: ExtensionContext,
+): { ok: false; advisory: true; reason: string; stopClass: StopClass; readOutside: string[] } | null {
+  const out = judgeReadOutside(pd, store, report, ctx);
+  if (out.length === 0) return null;
+  return {
+    ok: false,
+    advisory: true,
+    stopClass: "outside-base",
+    reason: `outside base (judge: ${out.slice(0, 2).join(", ")})`,
+    readOutside: out,
+  };
 }
 
 /**
@@ -783,6 +812,25 @@ export async function tryDspaAutoAllow(
     };
   }
   if (v2 && v2.approve === "approve" && (v2.risk === "low" || v2.risk === "medium")) {
+    // D31: the same pass, the read side — a location the report names that
+    // the floor never derived and the read bar does not admit. After the
+    // write bar (a write outside the base is the stronger fact, and its
+    // grant tier is not the one this stop needs).
+    const readStop = readOutsideStop(pd, store, v2.paths, ctx);
+    if (readStop) {
+      logJudgePaths(pd, store, v2, "dspa", ctx);
+      recordDspaStop("gate", v2.model ?? v1?.model ?? null);
+      updateDspaWidget(ctx);
+      return {
+        autoAllowed: false,
+        fallthrough: {
+          gate: readStop,
+          verdict: (v2 ?? v1) ?? null,
+          stage: 2,
+          judgeSkipped: "floor-before-verdict",
+        },
+      };
+    }
     dspaAutoAllowed(request, pd, ctx, store, v2, 2);
     return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: v2, stage: 2 } };
   }

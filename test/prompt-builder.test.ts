@@ -178,6 +178,27 @@ describe("bash body content", () => {
     expect(prompt.title).toBe("Bash + Path");
   });
 
+  // D31 (docs/dspa-redesign.md): the strict read feed names a location the
+  // analysis never derived and the flow sets the flags for it. The tier is
+  // keyed on the flags, not on how the dir got into outsideDirs, so a
+  // judge-only location is as grantable as a floor-only one.
+  it("a dir the floor never derived is grantable (D31)", () => {
+    const prompt = buildPrompt(bashDecision({
+      outsideDirs: ["/opt/nowhere-xyz"],
+      needsPathApproval: true,
+      needsCommandApproval: true,
+    }));
+    expect(prompt.includePathsOption).toBe(true);
+    expect(prompt.pathGrantDirs).toEqual(["/opt/nowhere-xyz"]);
+    expect(prompt.alwaysPathsLabel).toBe("Read /opt/nowhere-xyz/*");
+    expect(prompt.writeGrantDirs).toBeUndefined();
+  });
+
+  it("without the flags the same dir offers no tier (why the flow must set them)", () => {
+    const prompt = buildPrompt(bashDecision({ outsideDirs: ["/opt/nowhere-xyz"] }));
+    expect(prompt.includePathsOption).toBe(false);
+  });
+
   it("adds warning emoji for high risk", () => {
     const prompt = buildPrompt(bashDecision({ riskSeverity: "high", riskDangerous: true, riskReasons: ["sudo"] }));
     expect(prompt.title).toContain("⚠");
