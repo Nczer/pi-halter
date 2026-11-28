@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { allowedReadPaths, allowedWritePaths, pathAwareCommands, SHELL_INTERPRETERS, SCRIPT_INTERPRETERS, codeBodiesWrite, codeBodyOpaque, gitOperandRoles, type CodeBody } from "../config";
-import { resolvePathReal } from "./path-analysis";
+import { resolvePathReal, resolvePathLexical, realpathOfResolved } from "./path-analysis";
 import { pathWord, mintWord, barLocations, type PathWord } from "./path-word";
 import { OPAQUE_VAR_DIR, HOME_TOKEN_RE, expandTilde, expandHomeToken, expandHomeLiterals, under } from "./path-util";
 import { isCwdLocalWord } from "./cwd-local";
@@ -2253,8 +2253,15 @@ function detectOpsInNode(node: TSNode): string[] {
 export interface PathHop {
   /** The token as written (after flag-value slicing, before resolution). */
   written: string;
-  /** Realpath of the written token (deepest existing parent resolved). */
+  /** Realpath of the written token (deepest existing parent resolved). For a
+   *  program word this is NOT the location the bar tested — see `writtenAt`. */
   resolved: string;
+  /** Set only for a PATH-QUALIFIED PROGRAM WORD (D34): the location the bar
+   *  actually tested, the path as the shell was told it, with no hop followed.
+   *  The prompt keeps a hop whose RESOLVED side is in the outside set; for a
+   *  program word the hop target deliberately is not there, so this is what
+   *  ties the line back to the stop (analysis/command-analysis). */
+  writtenAt?: string;
 }
 
 /** Variable names the command unsets (`unset HOME`, `unset -v HOME`).
@@ -2388,6 +2395,26 @@ export async function parseCommand(
     };
 
     /**
+     * The `symlink:` line for a program word. D34 moved the bar to the
+     * written path, which would silently drop the hop the outside line exists to
+     * explain (2026-09-30: `~/.local/bin/Joplin` → a .appimage under
+     * ~/Download) — so the hop is computed for DISPLAY, from the lexical
+     * location, and tagged with it: the prompt keeps the row when the WRITTEN
+     * location is what forced the stop, not only when the target is in the
+     * outside set. A hop the bar never reached stays invisible, as everywhere.
+     */
+    const recordExecHop = (written: string): void => {
+      // Cwd-relative words are re-based per segment by cwd-tracking, which
+      // carries no hop list; a parse-time hop would pin the wrong base.
+      if (isCwdRelativeWord(written)) return;
+      const at = resolvePathLexical(expandTilde(written), cwd);
+      const real = realpathOfResolved(at);
+      if (real === at) return;
+      const key = written + "\u0000" + real;
+      if (!hopSeen.has(key)) { hopSeen.add(key); hops.push({ written, resolved: real, writtenAt: at }); }
+    };
+
+    /**
      * Mint the record for one shell WORD into `into`, and report to the bar
      * lists whatever it names: a `{a,b}` group opens into one location per
      * branch (docs/dspa-intent-floor.md L2); a group past the caps, or a range,
@@ -2407,10 +2434,16 @@ export async function parseCommand(
       node: TSNode,
       hasExpansion: boolean,
       isWrite = false,
+      lexical = false,
     ): void => {
       const word = mintWord(
         text,
-        (t) => resolvePathReal(hasExpansion ? expandHomeToken(expandTilde(t)) : expandTilde(t), cwd),
+        (t) => {
+          const base = hasExpansion ? expandHomeToken(expandTilde(t)) : expandTilde(t);
+          // A program word is located where the shell was told to exec (D34);
+          // everything else where the file really lives.
+          return lexical ? resolvePathLexical(base, cwd) : resolvePathReal(base, cwd);
+        },
         { quotedBraces: /["']/.test(node.text), dynamic: hasExpansion },
       );
       for (const p of word.locations.length ? word.locations : word.anchor ? [word.anchor] : []) {
@@ -2580,7 +2613,8 @@ export async function parseCommand(
       // semantics — see analysis/argv0-path.
       if (argv0Word && argv0Node && !nodeHasRuntimeExpansion(argv0Node)) {
         if (classifyArgv0(argv0Word, cwd) === "qualified") {
-          mintArgWord(words, argv0Word, argv0Node, false);
+          mintArgWord(words, argv0Word, argv0Node, false, false, true);
+          recordExecHop(argv0Word);
         }
       }
 

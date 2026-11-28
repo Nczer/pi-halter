@@ -721,8 +721,13 @@ export async function analyzeCommand(
     );
     outsidePaths = op;
     // Only hops whose resolved location actually forced the bar (in the
-    // outside set) reach the prompt — an in-bar symlink is not a signal.
-    symlinkHops = parseResult.hops.filter(h => op.includes(h.resolved));
+    // outside set) reach the prompt — an in-bar symlink is not a signal. A
+    // program word is the exception the other way round (D34): the bar
+    // tested its WRITTEN path and the hop target deliberately is not in the
+    // outside set, so its row is tied back by `writtenAt` — otherwise the
+    // prompt would stop on `~/.local/bin` while the line explaining where that
+    // name points (2026-09-30, Joplin) silently disappeared.
+    symlinkHops = parseResult.hops.filter(h => op.includes(h.resolved) || (h.writtenAt !== undefined && op.includes(h.writtenAt)));
     // The bare unresolved-var sentinel names no directory — the prompt shows
     // it via the unresolved list instead (the unknown-cwd marker stays: it is
     // the display of a base the cd chain could not resolve, and is never

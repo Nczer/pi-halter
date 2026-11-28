@@ -64,9 +64,42 @@ function memoizeRealPath(key: string, real: string, now = Date.now()): void {
   realPathMemo.set(key, { real, ts: now });
 }
 
-export function resolvePathReal(inputPath: string, cwd: string): string {
+/**
+ * The path AS THE SHELL WAS TOLD IT: absolute, `.`/`..` folded, no symlink
+ * followed. The tilde is the caller's job (expandTilde), because half the
+ * callers have already expanded it.
+ *
+ * The counterpart of resolvePathReal asks a different question, and the two
+ * must not be confused. resolvePathReal answers "where does this file really
+ * live", which is what a DATA operand means: `cat link` reads the target, so
+ * the target is the location that faces the read bar. A PROGRAM word means
+ * something else — the shell execs the NAME at this path, and one `ln -s`
+ * changes what runs behind it. Naming a program at its hop target handed the
+ * operator a grant for a folder they never typed (and never approved a name
+ * in): `~/.local/bin/tsc` → a read grant on `~/.local/lib/node_modules/…`
+ * (D34, docs/dspa-redesign.md). The identity rule already
+ * names a qualified program by its path as written (segment-helpers
+ * `buildSignature`, G4); the read bar now agrees with it.
+ *
+ * Textual `..` folding is exactly as good as the shell's: a `..` under a
+ * symlinked directory resolves differently on disk, and this function makes no
+ * claim about that. It never LOOSENS a bar — a location it names is never
+ * admitted by a rule that would reject its real form (see isUnderCwd, which
+ * accepts either side of a symlinked cwd).
+ */
+export function resolvePathLexical(inputPath: string, cwd: string): string {
+  return path.resolve(cwd, inputPath);
+}
+
+/**
+ * realpath, for a path the caller has ALREADY resolved to absolute form.
+ * `resolvePathReal` is this with a `path.resolve` in front; a caller that
+ * resolved lexically on purpose (a program word, see resolvePathLexical) still
+ * needs the real-disk form to SHOW where the name points — the prompt's
+ * `symlink:` line — without letting it become the location the bar tests.
+ */
+export function realpathOfResolved(resolved: string): string {
   const now = Date.now();
-  const resolved = path.resolve(cwd, inputPath);
   const memoized = getMemoizedRealPath(resolved, now);
   if (memoized !== undefined) return memoized;
 
@@ -99,6 +132,10 @@ export function resolvePathReal(inputPath: string, cwd: string): string {
       }
     }
   }
+}
+
+export function resolvePathReal(inputPath: string, cwd: string): string {
+  return realpathOfResolved(path.resolve(cwd, inputPath));
 }
 
 // ── Path containment checks ──

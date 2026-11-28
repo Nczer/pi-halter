@@ -630,6 +630,63 @@ describe("symlinkHops: written→resolved chain for prompt display", () => {
   });
 });
 
+describe("a path-qualified program is barred at the path the shell was told (D34)", () => {
+  // `~/.local/bin/tsc` in miniature: a launcher directory the operator runs
+  // from, holding a name that points at a payload tree somewhere else. Before
+  // D34 the bar tested the REALPATH, so the prompt stopped on
+  // `…/lib/node_modules/typescript/bin` — a folder the command text never
+  // carried — and offered `Always` for that folder, while the thing actually
+  // exec'd stayed in the directory the operator did type (2026-11-28).
+  const prefix = fs.mkdtempSync(path.join(home, ".halter-argv0-"));
+  afterAll(() => fs.rmSync(prefix, { recursive: true, force: true }));
+  const payload = path.join(prefix, "payload");
+  const bin = path.join(prefix, "bin");
+  fs.mkdirSync(payload, { recursive: true });
+  fs.mkdirSync(bin, { recursive: true });
+  const toolReal = path.join(payload, "tool");
+  fs.writeFileSync(toolReal, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(toolReal, 0o755);
+  const tool = path.join(bin, "tool");
+  fs.symlinkSync(toolReal, tool);
+
+  it("the outside set and the Always grant name the written directory", async () => {
+    const a = await analyzeCommand(`${tool} --version`, cwd, {
+      isInsideAllowedDir: () => false,
+    });
+    expect(a.prompt.outsidePaths).toContain(tool);
+    expect(a.prompt.outsidePaths).not.toContain(toolReal);
+    expect(a.prompt.outsideDirs).toContain(bin);
+    expect(a.prompt.outsideDirs).not.toContain(payload);
+  });
+
+  it("the symlink line still shows where the name points", async () => {
+    const a = await analyzeCommand(`${tool} --version`, cwd, {
+      isInsideAllowedDir: () => false,
+    });
+    expect(a.prompt.symlinkHops).toEqual([
+      { written: tool, resolved: toolReal, writtenAt: tool },
+    ]);
+  });
+
+  it("a hop the bar never reached still shows no line", async () => {
+    // The written path is INSIDE the base, so nothing stopped: a program word
+    // must not turn every symlinked launcher into a `symlink:` row.
+    const inBin = path.join(cwd, "bin");
+    fs.mkdirSync(inBin, { recursive: true });
+    const inTool = path.join(inBin, "tool");
+    try {
+      fs.symlinkSync(toolReal, inTool);
+      const a = await analyzeCommand(`${inTool} --version`, cwd, {
+        isInsideAllowedDir: () => false,
+      });
+      expect(a.prompt.outsidePaths ?? []).not.toContain(toolReal);
+      expect(a.prompt.symlinkHops).toEqual([]);
+    } finally {
+      fs.rmSync(inTool);
+    }
+  });
+});
+
 describe("outsideDirs: unbound-token locations are not grantable", () => {
   const prefix = fs.mkdtempSync(path.join(home, ".halter-od-"));
   afterAll(() => fs.rmSync(prefix, { recursive: true, force: true }));

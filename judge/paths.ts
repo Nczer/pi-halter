@@ -457,6 +457,13 @@ export function judgePathLogFields(
     // `MISS: <that same base>`). Ledger-only, like `executedScriptPaths` — the
     // gate's coverage questions keep asking about operands, not the shell's cwd.
     ...analysis.effectiveCwds.filter((c): c is string => c !== null),
+    // A program word's hop target (D34). The bar names the path as written,
+    // so the file behind a symlinked program is now the one location the floor
+    // deliberately does NOT carry — and a judge that reports it is reporting the
+    // SAME file, not a place we never saw. Without this, every symlinked launcher
+    // would log a permanent floorMiss line, and `dspa-gate.judgeReadOutside`
+    // would turn it into the D31 stop all over again, one grant deeper.
+    ...(analysis.prompt.symlinkHops ?? []).map((h) => h.resolved),
   ])];
   const bases = reportBases(pd);
   const r = judgePathReport(reported, {

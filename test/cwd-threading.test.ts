@@ -1076,6 +1076,25 @@ describe("relative PROGRAM words re-base with the cd (argv0 is an executed path)
     }
   }, 15000);
 
+  it("a symlinked relative program re-bases at its OWN path, not its target (D34)", async () => {
+    // The re-base must keep the no-hop rule: following the link here would put
+    // the payload folder in the prompt and in the `Always` grant, while the
+    // name the operator ran stays under the `cd` target.
+    const outside = fs.mkdtempSync(path.join(os.homedir(), ".halter-argv0-cd-"));
+    try {
+      fs.mkdirSync(path.join(outside, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(outside, "bin", "tool"), "#!/bin/sh\nexit 0\n");
+      fs.mkdirSync(path.join(CWD, "sub"), { recursive: true });
+      fs.symlinkSync(path.join(outside, "bin"), path.join(CWD, "sub", "bin"));
+      const paths = await pathsOf(`cd ${path.join(CWD, "sub")} && bin/tool -la`);
+      expect(paths).toContain(path.join(CWD, "sub", "bin", "tool"));
+      expect(paths).not.toContain(path.join(outside, "bin", "tool"));
+    } finally {
+      fs.rmSync(path.join(CWD, "sub", "bin"), { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  }, 15000);
+
   it("a bare program word stays unlocated (no separator: nothing to re-base)", async () => {
     // `ls` names no folder at all — the cwd-relative test is what separates it
     // from `bin/ls`, and the base-access rule owns the bare case. (Analyzed

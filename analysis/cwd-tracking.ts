@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { expandTilde, expandHomeToken, UNKNOWN_CWD_MARKER } from "./path-util";
-import { resolvePathReal } from "./path-analysis";
+import { resolvePathReal, resolvePathLexical } from "./path-analysis";
 import { pathWord, mintWord, type PathWord } from "./path-word";
 import { tokenizeSegment, tokenizeSegmentQuoted, type QuotedToken } from "./tokenizer";
 import { pathAwareCommands, SCRIPT_INTERPRETERS, SHELL_INTERPRETERS, codeBodiesWrite, gitOperandRoles } from "../config";
@@ -1078,6 +1078,11 @@ interface CwdDependentToken {
    *  post-cd re-resolution of a `cd ~/.pi/agent && mkdir ./x` has to carry the
    *  role, or the write bar never sees the re-based location. */
   readonly isWrite: boolean;
+  /** The token is the PROGRAM word, not an operand. A program word is located
+   *  at the path the shell was told (D34, see resolvePathLexical): the
+   *  re-base must not follow its symlink either, or `cd X && ./link/tool`
+   *  re-appears at a folder the operator never named. */
+  readonly isArgv0?: boolean;
 }
 
 /** A word whose location depends on the effective cwd because it is relative
@@ -1103,9 +1108,9 @@ function cwdDependentTokens(seg: BashSegment): CwdDependentToken[] {
     const argv0 = stage[ti];
     if (argv0) {
       if ((argv0.hasExpansion ?? true) && /^\$\{?PWD\}?\//.test(argv0.text)) {
-        out.push({ isPwd: true, rel: argv0.text.slice(argv0.text.indexOf("/") + 1), isWrite: false, dynamic: argv0.hasExpansion ?? true, quoted: argv0.quoted });
+        out.push({ isPwd: true, rel: argv0.text.slice(argv0.text.indexOf("/") + 1), isWrite: false, dynamic: argv0.hasExpansion ?? true, quoted: argv0.quoted, isArgv0: true });
       } else if (isCwdRelativeWord(argv0.text)) {
-        out.push({ isPwd: false, rel: argv0.text, isWrite: false, dynamic: argv0.hasExpansion ?? true, quoted: argv0.quoted });
+        out.push({ isPwd: false, rel: argv0.text, isWrite: false, dynamic: argv0.hasExpansion ?? true, quoted: argv0.quoted, isArgv0: true });
       }
     }
     const cmd = argv0 ? path.basename(argv0.text).toLowerCase() : "";
@@ -1165,7 +1170,7 @@ function relativeWord(token: CwdDependentToken, base: CwdBase): PathWord {
   const resolve = (word: string): string =>
     base === null
       ? (word ? `${UNKNOWN_CWD_MARKER}/${word.replace(/^\.\//, "")}` : UNKNOWN_CWD_MARKER)
-      : resolvePathReal(word, base);
+      : token.isArgv0 ? resolvePathLexical(word, base) : resolvePathReal(word, base);
   return mintWord(token.rel, resolve, { quotedBraces: token.quoted, dynamic: token.dynamic });
 }
 

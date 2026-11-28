@@ -221,6 +221,34 @@ describe("judgePathReport", () => {
     expect(blind.floorMisses).toEqual([base]);
   });
 
+  it("a program word's symlink target is the SAME file, not a floor blind spot (D34)", () => {
+    // The bar now names a path-qualified program where the shell was told to
+    // exec it, so the file behind the link is the one location the floor
+    // deliberately carries nowhere. Reporting it is the judge naming the same
+    // binary, not a gap — and `dspa-gate.judgeReadOutside` reads this same
+    // field, so logging it would resurrect the D31 stop one grant deeper.
+    const written = "/Users/u/.local/bin/tsc";
+    const target = "/Users/u/.local/lib/node_modules/typescript/bin/tsc";
+    const row = (hops: unknown[]) => ({
+      type: "bash",
+      command: `${written} --noEmit -p tsconfig.json`,
+      cwd: "/Users/u/project",
+      analysis: {
+        paths: [written],
+        writePaths: [],
+        segments: [`${written} --noEmit -p tsconfig.json`],
+        effectiveCwds: ["/Users/u/project"],
+        prompt: { unresolved: [], outsidePaths: [written], symlinkHops: hops },
+      },
+    });
+    const hop = [{ written, resolved: target, writtenAt: written }];
+    const f = judgePathLogFields(row([hop[0]]) as never, createStore(), [target]);
+    expect(f.floorMisses).toBeUndefined();
+    // Control: with no recorded hop the target genuinely is unseen knowledge.
+    const blind = judgePathLogFields(row([]) as never, createStore(), [target]);
+    expect(blind.floorMisses).toEqual([target]);
+  });
+
   it("a judge path reaching the floor's path through a symlink is covered (resolved both sides)", () => {
     const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "halter-jp-real-")));
     const linkRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "halter-jp-link-")));
