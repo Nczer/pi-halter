@@ -2047,6 +2047,70 @@ sections, budget order), the cache (bust per evidence change, incomplete
 verdicts never stored, LRU eviction and refresh), and the wiring (reuse under
 /dspa only, `forceFresh`, bars-on-a-hit, the `cached` line, the ledger rows).
 
+### D33. A body's write marker mints the places its write calls name, not every path it mentions (2026-11-28)
+
+**Defect.** `codeBodiesWrite` answers one question per body — *does this program
+write anywhere?* — and until now its `true` pushed **every** path literal the body
+extractor threaded out onto the write bar. A script that writes one scratch file
+and merely *mentions* an install directory was therefore stopped as a write to
+that directory, and the prompt's grant offer named a place the command never
+touched. Measured 2026-11-28: a `python3 - <<PY` that staged a tree into `/tmp`
+offered a `Write` grant for `~/.pi/agent/extensions`.
+
+**Rule** (`analysis/body-roles.ts`, per **occurrence**, deliberately lopsided — a
+path leaves the write bar only when the body positively *reads* it):
+
+- **READ** — a call that cannot create, truncate, move or delete
+  (`config/bash-patterns.ts` `BODY_READ_CALLS`), `open(p)` with no write mode
+  (`r+`/`w`/`a`/`x` and an unreadable mode argument stay writes), or the **source**
+  argument of a `copy*`. `rename`/`move`/`replace`/`rmtree` mint **both** ends.
+- **FLOW** — pure path algebra (`join`/`expanduser`/`abspath`/…): touches nothing,
+  so the verdict moves outward to the variable the result is assigned to, or to
+  the next enclosing call.
+- **WRITE** — everything else, including an unknown callee and a bare mention.
+  Fail closed on purpose: a false prompt is cheaper than a missed write.
+
+A variable carries its path's role (`dst = join(HOME, ".bashrc")` handed to
+`open(dst, "w")` *is* a write of `HOME`), so `EXT = "<dir>"` used only by
+`open(EXT + "/README.md")` is not one. `scanBody` skips role analysis for shell
+verbs and for bodies `codeBodyOpaque` refuses to interpret.
+
+**Where the walk stops, and what that costs.** It follows simple assignments and
+calls, and stops at a value the analysis cannot model: a **function return**, a
+**collection element** (a tuple, a `for x in (…)` iterable), a subscript target.
+The operator chose that boundary over a dataflow engine, so the known holes are
+real and stay open:
+
+    def out(): return os.path.join(TMP, "x")
+    open(out(), "w")            # TMP is never minted
+
+The live command above sits exactly on a hole — `EXT` appears only inside
+`os.path.join`, inside a `for p in (…)` tuple inside `def resolve()`, and the
+result escapes via `return` before reaching `shutil.copy2(src, dst)` (a read).
+Two stops, so no read-proof, so the write stands and the offer stays wide.
+**That command is still supposed to prompt**: it genuinely writes `/tmp/macport`
+and `/tmp/p.diff`, both outside base. D33 narrows the offer; it never un-stops a
+command that writes where it writes.
+
+**Measured before shipping** (frozen `.log/decisions.jsonl`, 1821 real bash rows,
+HEAD vs D33, floor + gate, no model): gate outcomes moved **0**; write evidence
+changed on **2 rows** — `python3 -c "json.load(open('<cfg>'))"` and
+`open("/tmp/v.patch").read()`, both correctly demoted to reads. The base rate is
+small because the floor mines few bodies: only **18 of 1821** rows mint any code
+body write evidence at all (37 locations). D33 is correctness at the
+false-grant-offer level, not a prompt-volume lever — and the ledger's own
+`target` field cuts at 1000 chars (`targetCut`, **114** bash rows), so a replay
+of long commands must recover their full text from the session transcript or it
+measures a truncated body.
+
+**Wiring.** `analyzeBodyRoles(text): BodyRoles` (`analysis/body-roles.ts`) is
+built once per body; `roleAt(offset)` answers for the literal starting there, with
+the verdict memoised on the *variable* it came from rather than the offset. It is
+called from `bodyPaths` (`analysis/bash-parser.ts`), which now returns
+`{read, other}` evidence instead of a flat list, and from the `codeBodiesWrite`
+loop that pushes body locations onto the write bar, which drops the read-only
+ones. Tests: 75 files / **4889** (was 75 / 4888 at 4.10.0).
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa

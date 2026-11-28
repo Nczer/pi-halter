@@ -251,6 +251,43 @@ describe("the words a command names (parseCommand)", () => {
     const sh = await parseCommand(`sh -c 'echo hi > ${U}/out.json'`, CWD);
     expect(sh.bodyWritePaths).toEqual([]);
   });
+
+  it("a body's write marker does not make every path it MENTIONS a write", async () => {
+    // 2026-11-28 live case: a `python3 - <<PY` script whose only destination
+    // was /tmp prompted `write outside base` and offered `Write ~/.pi/agent/*`,
+    // because CODE_WRITE_RES fires on the whole body and every literal the body
+    // regex minted was pushed as a write. A constant that only ever reaches
+    // read-only calls is a READ, wherever else the body writes.
+    const ext = `${U}/.pi/agent/extensions`;
+    const patch = `${U}/work/p.diff`;
+    const e = await parseCommand(`python3 - <<'PY'
+EXT = "${ext}"
+patch = "${patch}"
+open(patch, "w").write("x")
+print(open(EXT + "/halter/README.md").read())
+PY`, CWD);
+    expect(e.bodyWritePaths, "only the open(...,\"w\") destination").toEqual([canon(patch)]);
+    expect(e.paths, "the constant stays visible as a read").toContain(canon(ext));
+
+    // A copy's SOURCE is a read (move/rename are different: a move writes both).
+    const f = await parseCommand(`python3 -c 'import shutil; shutil.copy2("${ext}/README.md", "${U}/macport/README.md")'`, CWD);
+    expect(f.bodyWritePaths).toEqual([canon(`${U}/macport/README.md`)]);
+    expect(f.paths, "src still a read").toContain(canon(`${ext}/README.md`));
+
+    // Guards — what must STILL mint, so the narrowing cannot become a hole.
+    for (const [code, writes, why] of [
+      [`import os; os.rename("${U}/a", "${U}/b")`, [`${U}/a`, `${U}/b`], "a rename writes both ends"],
+      [`import shutil; shutil.move("${U}/a", "${U}/b")`, [`${U}/a`, `${U}/b`], "a move writes both ends"],
+      [`import os; os.remove("${U}/a")`, [`${U}/a`], "unlink"],
+      [`open("${U}/a", "r+")`, [`${U}/a`], "r+ writes"],
+      [`EXT = "${ext}"; open(EXT + "/f", "w")`, [ext], "a constant feeding a write stays a write"],
+      [`EXT = "${ext}"; open("${U}/w", "w"); unknown_tool(EXT)`, [ext, `${U}/w`], "an unknown callee is not a read"],
+      [`EXT = "${ext}"; import subprocess; subprocess.run(["ls"])`, [ext], "an unused constant is not proven a read"],
+    ] as Array<[string, string[], string]>) {
+      const r = await parseCommand(`python3 -c '${code}'`, CWD);
+      expect(r.bodyWritePaths, `${why} — ${code}`).toEqual(writes.map(canon));
+    }
+  });
 });
 
 describe("the words the floor's own derivations mint (analyzeCommand)", () => {

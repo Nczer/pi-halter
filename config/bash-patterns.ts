@@ -855,6 +855,50 @@ const CODE_WRITE_RES: RegExp[] = [
  * performed, a command substitution, a decoded blob, a pipe into a program. */
 const OPAQUE_CODE_BODY_RE = /\$\(|`|\|\s*(?:sh|bash|zsh|dash|ksh|python\d*|node|perl|ruby|php)\b|base64\s+(?:-d|--decode)/;
 
+/**
+ * Calls a code body makes that DO NOT write their path arguments, by leaf name
+ * (`os.path.exists`, `fs.readFileSync`, `print` — the receiver is irrelevant).
+ * This list is the ONLY thing that takes a body-named path off the write bar,
+ * so every entry must be a call that cannot create, truncate, move or delete
+ * anything: existence, metadata, listing, reading, or printing a value. A name
+ * missing here (and from BODY_FLOW_CALLS / the source side of
+ * BODY_COPY_CALLS) costs a prompt, never a missed write.
+ */
+export const BODY_READ_CALLS: ReadonlySet<string> = new Set([
+  // python os / os.path / pathlib: existence and metadata
+  "exists", "lexists", "isdir", "isfile", "islink", "isabs", "ismount", "samefile", "sameopenfile",
+  "stat", "lstat", "getsize", "getmtime", "getatime", "getctime", "access", "readlink",
+  // python: reading content
+  "listdir", "scandir", "walk", "read", "read_text", "read_bytes", "readline", "readlines",
+  "glob", "iglob", "rglob", "fnmatch", "match", "full_match",
+  // node fs: existence, metadata, reading
+  "existsSync", "readFileSync", "readFile", "readdirSync", "readdir", "lstatSync",
+  "realpathSync", "opendirSync", "createReadStream", "readlinkSync",
+  // fs-innocuous value calls: a path printed or logged is a path read.
+  "print", "printf", "log", "warn", "error", "info", "debug", "repr", "str", "format", "len",
+  "inspect", "stringify", "includes", "indexOf", "startsWith", "endsWith", "test",
+]);
+
+/**
+ * PURE path algebra: takes a path, returns a path, touches nothing. A literal
+ * inside one is neither read nor written HERE — the value continues, so the
+ * verdict moves to wherever the result lands (analysis/body-roles.ts).
+ */
+export const BODY_FLOW_CALLS: ReadonlySet<string> = new Set([
+  "join", "split", "splitext", "dirname", "basename", "abspath", "realpath", "relpath",
+  "normpath", "normcase", "commonpath", "commonprefix", "expanduser", "expandvars",
+  "resolve", "absolute", "as_posix", "strip", "removesuffix", "removeprefix",
+]);
+
+/**
+ * copy-style calls: argument 1 is the SOURCE (a read), every later argument is
+ * a destination (a write). Move/rename/replace are NOT here: a move writes its
+ * source too (it removes it), so both of their arguments stay writes.
+ */
+export const BODY_COPY_CALLS: ReadonlySet<string> = new Set([
+  "copy", "copy2", "copyfile", "copytree", "copyFileSync", "copyFile", "copySync", "cp", "cpSync",
+]);
+
 /** An in-place flag on the invocation itself (`perl -pi -e`, `ruby -i`, the sed
  * form) writes its operand whatever the program body says. */
 const IN_PLACE_FLAG_RE = /(?:^|\s)-[a-zA-Z]*i[a-zA-Z]*(?=\s)/;
@@ -939,6 +983,15 @@ export function codeBodiesWrite(bodies: CodeBody[], shell = false): boolean {
     if (shell ? shellBodyWrites(b.text) : CODE_WRITE_RES.some((re) => re.test(b.text))) return true;
   }
   return false;
+}
+
+/**
+ * Is this body text something we are not reading (see OPAQUE_CODE_BODY_RE)?
+ * Callers that hold raw text, not a CodeBody record, ask this: an opaque body
+ * keeps every path it names as a write, because what runs is not in the text.
+ */
+export function codeBodyOpaque(text: string): boolean {
+  return OPAQUE_CODE_BODY_RE.test(text);
 }
 
 /**

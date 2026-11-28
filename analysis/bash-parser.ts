@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { allowedReadPaths, allowedWritePaths, pathAwareCommands, SHELL_INTERPRETERS, SCRIPT_INTERPRETERS, codeBodiesWrite, gitOperandRoles, type CodeBody } from "../config";
+import { allowedReadPaths, allowedWritePaths, pathAwareCommands, SHELL_INTERPRETERS, SCRIPT_INTERPRETERS, codeBodiesWrite, codeBodyOpaque, gitOperandRoles, type CodeBody } from "../config";
 import { resolvePathReal } from "./path-analysis";
 import { pathWord, mintWord, barLocations, type PathWord } from "./path-word";
 import { OPAQUE_VAR_DIR, HOME_TOKEN_RE, expandTilde, expandHomeToken, expandHomeLiterals, under } from "./path-util";
@@ -12,6 +12,7 @@ import { classifyArgv0 } from "./argv0-path";
 import { homeReassigned, isCwdRelativeWord, isResolvableTarget } from "./cwd-tracking";
 import { inlineCodeArgIndices } from "../config/script-operand";
 import { writeOperandIndices } from "./write-roles";
+import { analyzeBodyRoles, type BodyRoles } from "./body-roles";
 import type { ShellAssignment } from "./var-resolution";
 import { visibleAssignments } from "./var-resolution";
 import { decodeAnsiCEscapes } from "./tokenizer";
@@ -2134,7 +2135,20 @@ function extendQuotedBodyPath(text: string, start: number, raw: string): string 
 
 /** Scan script body text for path-like literals, resolved like any other
  *  extracted path (SAFE_SYSTEM_PATHS filter + dedup apply downstream). */
-function bodyPaths(text: string, cwd: string, out: PathWord[], hop?: (written: string, resolved: string) => void): void {
+/**
+ * Path literals a code body names. With `roles` (a non-shell, non-opaque body)
+ * each literal is also classified READ or WRITE by what the call around it
+ * does, and the split comes back in `writeEvidence` for the caller to use when
+ * it decides which of the body's paths are writes (analysis/body-roles.ts).
+ */
+function bodyPaths(
+  text: string,
+  cwd: string,
+  out: PathWord[],
+  hop?: (written: string, resolved: string) => void,
+  roles?: BodyRoles,
+): { read: Set<string>; other: Set<string> } {
+  const writeEvidence = { read: new Set<string>(), other: new Set<string>() };
   for (const m of text.matchAll(BODY_PATH_RE)) {
     const idx = m.index ?? 0;
     const raw = extendQuotedBodyPath(text, idx, m[0]);
@@ -2163,8 +2177,10 @@ function bodyPaths(text: string, cwd: string, out: PathWord[], hop?: (written: s
     }
     const resolved = resolvePathReal(expandTilde(raw), cwd);
     hop?.(raw, resolved);
+    if (roles) (roles.roleAt(idx) === "read" ? writeEvidence.read : writeEvidence.other).add(resolved);
     out.push(pathWord(raw, [resolved]));
   }
+  return writeEvidence;
 }
 
 /**
@@ -2424,13 +2440,36 @@ export async function parseCommand(
     // body set of the segment, which is only known after the walk.
     const bodyPathsBySegment = new Map<number, string[]>();
     const shellBodyBySegment = new Set<number>();
+    // Which of a body's paths the body itself reads, and which it writes or
+    // cannot be read (analysis/body-roles.ts). Location-keyed, per segment:
+    // a place one body reads and another writes is a write.
+    const bodyReadBySegment = new Map<number, Set<string>>();
+    const bodyOtherBySegment = new Map<number, Set<string>>();
+    const mergeEvidence = (si: number, ev: { read: Set<string>; other: Set<string> }): void => {
+      for (const p of ev.read) {
+        const s = bodyReadBySegment.get(si);
+        if (s) s.add(p);
+        else bodyReadBySegment.set(si, new Set([p]));
+      }
+      for (const p of ev.other) {
+        const s = bodyOtherBySegment.get(si);
+        if (s) s.add(p);
+        else bodyOtherBySegment.set(si, new Set([p]));
+      }
+    };
     const scanBody = (text: string, cmdNode: TSNode | null, verb: string | null, hop = true): void => {
       const si = cmdNode ? segMap.get(cmdNode.id) ?? -1 : -1;
       if (si >= 0 && verb && SHELL_INTERPRETERS.has(verb)) shellBodyBySegment.add(si);
       const sink: PathWord[] = [];
-      bodyPaths(text, cwd, sink, hop ? recordHop : undefined);
+      // Role analysis needs a program in a language whose calls we can read:
+      // a shell body decides by verbs (shellBodyWrites), and an opaque body
+      // runs something the text does not carry — both keep the blunt rule.
+      const roles = verb && SHELL_INTERPRETERS.has(verb) || codeBodyOpaque(text) ? undefined : analyzeBodyRoles(text);
+      const ev = bodyPaths(text, cwd, sink, hop ? recordHop : undefined, roles);
       words.push(...sink);
-      if (si < 0 || sink.length === 0) return;
+      if (si < 0) return;
+      if (sink.length === 0) return;
+      mergeEvidence(si, ev);
       const sinkLocs = sink.flatMap((w) => w.locations);
       const list = bodyPathsBySegment.get(si);
       if (list) list.push(...sinkLocs);
@@ -2843,8 +2882,17 @@ export async function parseCommand(
       const fromBodies = bodyPathsBySegment.get(si);
       if (!fromBodies?.length) continue;
       if (!codeBodiesWrite(bodies, shellBodyBySegment.has(si))) continue;
-      allWrites.push(...fromBodies);
-      for (const p of fromBodies) if (!operandWrites.has(p)) bodyWrites.push(p);
+      // A body's write marker makes its WRITES writes — not every place its text
+      // mentions. A location this segment's bodies only ever read (and never
+      // write or fail to classify) stays a read; one they mention in an
+      // unreadable shape is still a write (analysis/body-roles.ts).
+      const reads = bodyReadBySegment.get(si);
+      const others = bodyOtherBySegment.get(si);
+      const writes = reads?.size
+        ? fromBodies.filter((p) => !(reads.has(p) && !others?.has(p)))
+        : fromBodies;
+      allWrites.push(...writes);
+      for (const p of writes) if (!operandWrites.has(p)) bodyWrites.push(p);
     }
 
     // Deduplicate, filter safe system paths. The screen runs on LOCATIONS (that
