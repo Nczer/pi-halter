@@ -1875,7 +1875,7 @@ verdict, keep-set only under one, tier-2 body unchanged) and
 `test/prompt-flow.test.ts` (the wiring: the builder's `underVerdict` argument is
 `true` with a verdict on the fall-through, `false` on a bare stop). Suite 4838.
 
-### D31. The read bar faces the judge’s locations too (2026-11-29)
+### D31. The read bar faces the judge's locations too (2026-11-28)
 
 **The hole.** Every read the gate stops on comes from a location the *floor*
 derived: `analyzeCommand` names a path, it is outside cwd/allow-list, the
