@@ -1825,6 +1825,56 @@ target, `$V` target, `exit`, `exit $?`, a following `rm`), five negatives
 `|| echo nope`), and synthetic-segment rows pinning the branch segment's own
 unknown base and the backgrounded case. Suite 4834.
 
+### D30. Where a verdict speaks, the flag list stops repeating it (2026-11-28)
+
+**The premise first, because it was asked:** the prompt has always shown the
+judge's brief explanation when a verdict exists — `judgeVerdictBlock`
+(`judge/verdict.ts`) renders `verdict.explanation` as the block's FIRST line,
+then `→ APPROVE (low, s1)`, and /dspa and /dspat call the same renderer. What
+rendered no explanation was a stop with **no verdict at all** (the D28 bare set,
+`judgeSkipped: not-run`) — which is the thing 4.6.0 changed for `outside-base`.
+That also settles the queued "drop `explanation` from stage 1's required output"
+idea: the field is not spare output, it IS the prompt's reason line. Retired.
+
+**What changes.** When a /dspa prompt carries a verdict, the bash body's
+shape-only risk lines drop out (`ui/prompt-builder.ts`, `KEEP_UNDER_VERDICT`,
+through `underVerdict` — the flow passes `!!dspa?.verdict`). Kept: the delete
+family (`rm (any file deletion)`, `recursive delete (-r/-R)`,
+`rmdir/unlink/mv/cp (file modification)`), `full filesystem scan (…)`, and
+`git location outside the working set (…)` — blast radius and location, the
+two things a sentence about the command cannot carry. Dropped, measured against
+this machine's 117 logged prompts (38 distinct strings): `pipe operator` 32,
+`shell output redirection` 36, `python (script execution)` 38, `input
+redirection`, the archive/heredoc/timeout forms, `curl/wget`, `rsync`, `ln`,
+`patch/install`. A stop with no verdict renders its flags exactly as before —
+for those, the flags are the message (D28).
+
+**Why.** The operator's reference point was Gemini CLI's box: *flagged unsafe /
+the command / short reason / allow, not allow*. Halter's was title + up to six
+`·` lines + four choices, and 4.6.0 made it two lines LONGER by adding the prose
+— correct information, in a box that had already said it in tags. `python
+(script execution)`, the single most frequent line, is what the prose is about,
+not news.
+
+**What does not move.** The tier-2 "Always" confirmation keeps the full flag set
+(it is the standing-grant warning, where the prose is absent); the decision log
+keeps the full reason set (the trim is display-only); the `Always (paths)` /
+`Allow dir` / `Trust:` affordances and `Explain` are untouched — they are what
+makes later runs quiet, which is the whole point of the box. `/dspat` keeps
+everything: its verdict pair is computed after the prompt is built, and the mode
+exists to be reviewed.
+
+**`forced delete (-f)` is off the keep list on the operator's call, and it is
+NOT a no-op** — recorded so the display choice is never read as a claim about
+`-f`: it removes 0444 files (git's pack objects) that plain `rm` declines, and
+it silences a missing path so a typo'd `rm -rf` continues quietly under a
+non-`set -e` script. It just does not change what the command is about.
+
+**Tests**: `test/prompt-builder.test.ts` (10-reason fixture — full set with no
+verdict, keep-set only under one, tier-2 body unchanged) and
+`test/prompt-flow.test.ts` (the wiring: the builder's `underVerdict` argument is
+`true` with a verdict on the fall-through, `false` on a bare stop). Suite 4838.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
