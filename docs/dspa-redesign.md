@@ -2111,6 +2111,62 @@ called from `bodyPaths` (`analysis/bash-parser.ts`), which now returns
 loop that pushes body locations onto the write bar, which drops the read-only
 ones. Tests: 75 files / **4889** (was 75 / 4888 at 4.10.0).
 
+### D34. A path-qualified program is barred where the shell was told to exec (2026-11-28)
+
+**Defect.** G4 mints a path-qualified program word as a path operand, and it
+located that operand with `resolvePathReal` — the **realpath**. Launchers are
+symlinks in the normal case (`~/.local/bin`, `node_modules/.bin`, `.venv/bin`),
+so the read bar tested the file behind the name instead of the name: the stop,
+the evidence line and the `Always` grant all named a folder the command text
+never carried. Measured on the frozen ledger, **199 of 2015** non-cut bash rows
+(10%) asked for a grant that was not the directory the operator runs from — the
+standing shape being `.venv/bin/python` → `/usr/bin`, an offer to read all of
+`/usr/bin`, and the reported symptom `~/.local/bin/tsc` →
+`~/.local/lib/node_modules/typescript/bin`. The grant did converge, at the
+wrong unit: approving a payload tree because a launcher pointed into it.
+
+**Rule.** A program word is located at the path **as the shell was told it** —
+absolute, `..` folded, no symlink followed (`resolvePathLexical`) — at BOTH
+mints: the parse-time G4 site (`bash-parser`) and the post-`cd` re-base
+(`cwd-tracking.relativeWord`, keyed off the new `CwdDependentToken.isArgv0`
+role). The hop is not dropped, only demoted to display: `realpathOfResolved`
+(`resolvePathReal` minus its `path.resolve`) still computes the target for the
+prompt's `symlink:` line, and `PathHop.writtenAt` carries the location the bar
+actually tested, so that line survives the filter which drops hops the outside
+set never reached. The judge feed gets hop targets as **floor knowledge**
+(`judge/paths`): a report naming the file behind the link reports the SAME
+binary, and `judgeReadOutside` reads that very field — without the amendment
+every symlinked launcher would log a permanent `floorMiss` row and re-open the
+D31 stop one grant deeper.
+
+The direction is the one the identity rule already took: `buildSignature` names
+a qualified program by its path **as written** (G4), so the read bar and the
+signature now ask the same question of the same token. Nothing moved in the
+exec gate — a path-qualified argv0 still never auto-allows on its basename.
+
+**What it costs, both ways.** (a) Loosened: a program word INSIDE the base
+whose link leaves the base is no longer a read-bar stop. Inside-base reads are
+the working set by design, and anyone who can plant a link in the base can
+plant the payload there, which was never stopped. (b) Tightened: the mirror
+shape gains a stop — the written path is outside base while its target sits in
+a config-read dir. The operator chose fail-closed over the old auto-allow.
+
+**Measured before shipping** (frozen `.log/decisions.jsonl`, **2015** non-cut
+bash rows, HEAD vs D34, floor + gate, no model): decide-kind moved **0**; gate
+outcome moved **1** — `cd <worktree> && <worktree>/node_modules/.bin/vitest`,
+which had auto-allowed because its realpath is inside the config-allowed
+`~/.pi`; the stop now reads `outside-base (<that .bin/vitest>)` beside the hop
+that says where it lands, and one `Read <that .bin>/*` clears it for good.
+Stop *sentences* changed on **62** rows, evidence/grant lists on **199**,
+**55** rows gained or changed a `symlink:` line.
+
+**Wiring.** `resolvePathLexical` / `realpathOfResolved` (analysis/path-analysis.ts);
+`mintArgWord(…, lexical)` + `recordExecHop` (analysis/bash-parser.ts);
+`CwdDependentToken.isArgv0` (analysis/cwd-tracking.ts); the `writtenAt` clause in
+the hop filter (analysis/command-analysis.ts); hop targets in the floor set
+(judge/paths.ts). Tests: 75 files / **4899** (was 75 / 4894 at 4.12.0), and the
+five new rows were each A/B'd — they fail on HEAD.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
