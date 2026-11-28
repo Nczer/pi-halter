@@ -1775,6 +1775,53 @@ without enough to decide. The classes that remain bare (`delete-scale`,
 `full-fs-scan`, `unverifiable-glob`, `unvetted-option`, `tool-consent`) state a
 SHAPE, not a place; their flags are the whole message.
 
+### D29. A terminating `|| exit` branch proves the left side (2026-11-28)
+
+**What this amends.** The cwd-threading transition "`precedingOp ||` → unknown
+BEFORE recording" (analysis/cwd-tracking.ts) keeps its freeze for the branch
+segment itself, but no longer propagates it past a branch that is exactly a
+shell `exit`: `cd "$C" || exit 1; rg foo f` now analyzes `rg` under `$C` (given
+D7/4.5.0 binds `$C`), where before 4.7.0 the base went unknown and every later
+relative operand was an unresolved-cwd prompt.
+
+**Why — it is a proof, not a guess.** Reaching any segment after
+`cd X || exit <n>` means the shell is still alive, which is only possible when
+the left side succeeded; the failure path ends the shell. So the runtime cwd
+for those later segments is exactly `X` — the base as tracked before the freeze.
+The branch segment keeps the unknown base (it runs only when the cd failed,
+where the cwd is wherever the statement left it), and a backgrounded branch
+restores nothing (the outer shell continues whatever the subshell does).
+
+**`return` is deliberately excluded**, unlike `exit`. Whether a script is
+sourced is not knowable statically, and in the form halter actually gates
+(`bash -c "…"`, `bash script.sh`) `return` at top level is an error and bash
+CONTINUES with the original cwd: measured
+`bash -c 'cd /tmp/does-not-exist || return; echo REACHED $PWD'` →
+`REACHED /tmp`, status 0. Treating it as a terminator would under-flag.
+
+**The predicate is shape-conservative** (`isShellExit`): the whole segment must
+be the verb plus at most one simple argument (`exit`, `exit 1`, `exit $?`). A
+pipe stage (`exit 1 | cat` — exits a subshell, the shell continues), a redirect,
+a command substitution, or quoting leaves the freeze in place.
+
+**Measured on this machine's ledger:** 0 of 1494 bash commands contain a
+`cd … || (exit|return)` shape, so this corpus cannot show a flip either way;
+the rule exists for the scripted form (`set -e`-less install/build scripts run
+through the gate), where the unresolved-cwd prompt was the whole cost.
+
+**Related, NOT changed:** the mirror `cd X && exit 1; rg f` keeps today's base
+`X`, although reaching `rg` there proves the cd FAILED (the real cwd is the
+statement's start). That is an existing under-flag in the general `&&` rule
+(every `cd X && <may fail>` has it), it needs a {target, prior} base set to fix
+properly, and the `&&`-terminator spelling is rarer still. Filed as a queue
+candidate rather than folded in here.
+
+**Tests** (`test/cwd-threading.test.ts`): parse-level positive rows (literal
+target, `$V` target, `exit`, `exit $?`, a following `rm`), five negatives
+(`|| exit 1 | cat`, `|| exit 1 > /dev/null`, `|| exit "$(id)"`, `|| return 1`,
+`|| echo nope`), and synthetic-segment rows pinning the branch segment's own
+unknown base and the backgrounded case. Suite 4834.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
