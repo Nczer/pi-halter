@@ -1314,16 +1314,28 @@ Two separate gaps follow, and they were deliberately split:
    escape, quote pair stripped. `C=cat; $C /etc/shadow` then mints
    `/etc/shadow` like the typed form; the variable form reaches the typed
    form's verdict.
+
+   **Amended 2026-11-28 (4.5.0).** The two "same visibility" walks became one
+   call: `provableArgv0Name` asks
+   `visibleAssignments(segments, segIdx, assignments).get(name)` — D7's
+   scope-chain visibility — and is provable only when that yields EXACTLY ONE
+   value (`bash-parser.ts`). `provableArgv0Name` itself stays local to
+   `analysis/bash-parser.ts`: one helper, one file; the shared authority is the
+   visibility, not a location the argv0 rule grows.
 2. **Word splitting is bash's, so it is modelled.** An unquoted `$C` splits:
    `C="rm -rf /etc"; $C` hands the shell `[rm, -rf, /etc]` — the value's
    remaining words become synthetic arguments carrying the argv0 node. A
    quoted `"$C"` is one argv: the whole trimmed value is the name (a value
    with spaces in it is no verb on the closed set → rule 3).
 3. **Unknown program name ⇒ worst-case operands.** An unprovable argv0
-   (unset, reassigned twice, `C=$(…)`, glued `$DIR/bin`, `${C:-cat}`) or a
+   (unset, ambiguous — more than one candidate value, as a branch-arm write
+   leaves it — `C=$(…)`, glued `$DIR/bin`, `${C:-cat}`) or a
    provable one off the closed set: the verb-keyed flag/path classes do not
    exist, so **every non-flag operand is a candidate file operand** — worst
-   case, not best, and the opposite of the old silence.
+   case, not best, and the opposite of the old silence. (4.4.0 also listed
+   "reassigned twice" here; since 4.5.0 two literal writes before the segment
+   are one value — the last wins — so `C=head; C=tail; $C f` is provable as
+   `tail`. What refuses is ambiguity, not repetition.)
 4. **A literal verb off the closed set keeps that set's blind spot** —
    deliberate asymmetry. The closed set is a false-positive budget for
    *known* verbs (`ls`, `cat` and friends, where minting every argument would
@@ -1510,8 +1522,8 @@ spec above, and one part of it still open.
   undetectable from records. Assignments are now recorded at every depth with
   their `scope` chain, which is the same fact the path-token resolver needed
   (D7 amendment) — so the regex is deleted from `cdLiteralTarget`, and
-  `provableArgv0Name` reads the one shared `visibleAssignments` instead of its
-  own copy of the visibility walk (D23's shared proof core, one half of it).
+  `provableArgv0Name` asks the same `visibleAssignments` for its own visibility
+  (D23 rule 1 amendment).
 
 ### D25. A `cd` through a symlink re-bases to the real directory (2026-11-22)
 
