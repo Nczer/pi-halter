@@ -1804,10 +1804,13 @@ be the verb plus at most one simple argument (`exit`, `exit 1`, `exit $?`). A
 pipe stage (`exit 1 | cat` — exits a subshell, the shell continues), a redirect,
 a command substitution, or quoting leaves the freeze in place.
 
-**Measured on this machine's ledger:** 0 of 1494 bash commands contain a
-`cd … || (exit|return)` shape, so this corpus cannot show a flip either way;
-the rule exists for the scripted form (`set -e`-less install/build scripts run
-through the gate), where the unresolved-cwd prompt was the whole cost.
+**Measured on this machine's ledger** (`decisions.jsonl`, 1947 rows, 1505 bash,
+window 2026-11-24 → 2026-11-28): **no genuine `cd … || exit` command** — the 5
+rows the pattern finds are today's own commands *about* the rule (commit-message
+heredocs and the `bash -c` probe). So this corpus cannot show a flip either way.
+D24 recorded all 15 of its evidence commands as this spelling, but that session
+is 2026-11-10 — outside the current log window. The rule exists for the scripted
+form going through the gate, where the unresolved-cwd prompt was the whole cost.
 
 **Related, NOT changed:** the mirror `cd X && exit 1; rg f` keeps today's base
 `X`, although reaching `rg` there proves the cd FAILED (the real cwd is the
