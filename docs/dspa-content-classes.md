@@ -136,10 +136,12 @@ resolutions) is how a D7 stop becomes a deterministic pass.
 ### T3 — Script payloads skip stage 1
 
 Bash commands that execute a file script (`python file.py`, `./job.sh`,
-`bash job.sh` — the `findExecutedScript` identification D3/D11 share) go
+`bash job.sh` — the `findExecutedScripts` identification D3/D11 share) go
 **straight to stage 2**: the class always escalates (slightly risky by
 class), so stage 1 would only add a call. Stage 2 (low|medium) is the
-authority; the writes report still feeds the D19 bar.
+authority; the writes report still feeds the D19 bar. Because escalation is
+certain and stage 2 uncached, this class was also the one that re-paid a full
+script payload on every run — D32 gives it a session-scoped verdict reuse.
 
 Acknowledged cost: the judge ledger loses stage-1-vs-2 `diff` lines for this
 class — the disagreement signal that found D7–D12. Accepted: the class is

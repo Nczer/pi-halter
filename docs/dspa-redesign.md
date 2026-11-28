@@ -1021,7 +1021,7 @@ paths + config write paths + project-pi). Stop: `write outside base
   inline code under the SESSION cwd (the working set — bases inside the
   session cwd are skipped, mirroring the file branch, which never stops a
   write into cwd); a bare script FILE (`cd X && python3 fix.py`) — the
-  script's content rides fenced in the packet (`findExecutedScript`), so
+  script's content rides fenced in the packet (`findExecutedScripts`), so
   the judge sees exactly what it writes (D19 makes the judge's fresh
   report of that write face the deterministic write bar in the same
   pass). Subshell-internal
@@ -1875,7 +1875,7 @@ verdict, keep-set only under one, tier-2 body unchanged) and
 `test/prompt-flow.test.ts` (the wiring: the builder's `underVerdict` argument is
 `true` with a verdict on the fall-through, `false` on a bare stop). Suite 4838.
 
-### D31. The read bar faces the judge's locations too (2026-11-29)
+### D31. The read bar faces the judge’s locations too (2026-11-29)
 
 **The hole.** Every read the gate stops on comes from a location the *floor*
 derived: `analyzeCommand` names a path, it is outside cwd/allow-list, the
@@ -1952,6 +1952,100 @@ dir newly named there cannot be granted in place. The next identical run stops
 in the gate pass, where the grant tier does render; that is the path the
 operator ends up on, and the reason the retry's `allows` requires
 `readOutside.length === 0` rather than trying to be clever.
+
+### D32. One session verdict per script payload (2026-11-28)
+
+**The hole (two halves).** T3 sends every script-bearing command straight to
+stage 2, and stage 2 is uncached by construction — so the same script text was
+sent, re-read and re-verdicted on *every* run of the same command. And the
+payload reader returned only the FIRST script a command executes:
+`python3 a.py && python3 b.py` judged a.py while b.py ran unjudged. The floor
+cannot cover the second half either way — it does not mine a file script's body
+for paths (a body writing `/etc/passwd` analyses `writePaths: []`, measured on
+a fixture), and in manual mode that same command resolved to `undefined`: a
+plain allow, no prompt, no judgment at all.
+
+**Priced first (`.log/decisions.jsonl`, 1731 bash rows, 2026-11-28).** 140 of
+those rows execute an untrusted local script; **144 script runs over 52
+distinct paths**. Dropping the session's own scratch (`test/zz-*`, `/tmp/*`):
+**18 distinct scripts, 80 runs** — 62 re-sends, **3 881 137 B ≈ 3.7 MB** of
+script text sent again to re-litigate a verdict the session had already made
+(payload bytes only; the packet around each ride costs more on top). The
+distribution is the point: `tools/build_drive_splits.py` **41×** @66 KB, a test
+file **8×** @81 KB, `skills/doc-search/scripts/q.sh` **4×** @33 KB, a
+**122 KB** `app.js` **3×** — a handful of files, most of their passes
+identical. The multi-script half costs essentially nothing here (**2 rows in
+the whole ledger name two scripts, 0 in the last 260**): it is a correctness
+fix, not a token fix, and it is cheap for exactly the same reason.
+
+**The decision: reuse the verdict, session-scoped, with no new UI.** The first
+run of a new or edited script is read and judged as before; a later run of the
+SAME evidence in the same session reuses that verdict with **no model call**.
+
+- **The key is the model plus the whole judgment input** (`scriptVerdictKey`
+  delegates to `judgmentCacheKey`, `judge/judge.ts`) — command, cwd, segments,
+  risk reasons, affected paths and the scripts' content. So the busts are
+  automatic and need no invalidation code: an edit to the script, a different
+  argument, a different cwd, a new risk reason, or a different judge model each
+  start a fresh verdict. The reuse rule is readable from the ledger without
+  the packet: a re-run shows the same `sha` per path, an edit shows a new sha
+  on the same path.
+- **Every outcome is reusable, not just approve.** A DENY re-shows the same
+  prompt with the same verdict line at no cost; a DEFER likewise. The operator
+  stays the decider either way — reuse never auto-allows by itself.
+- **Session-only** (in-memory, LRU 24). Restart forgets. Disk was considered
+  and rejected: a persisted script verdict is an approval that outlives the
+  session, the task and the operator's memory of it, with no UI to review it.
+- **No grant tier, no button.** There is nothing to grant: the class converts a
+  manual auto-allow into a judged prompt internally, so it rarely shows one,
+  and a trust button here would ask the operator to decide a question they
+  already decided by running the command once.
+- **Only the MODEL CALL is reused.** The D19 write bar, the D31 read feed,
+  `hasFileScriptOutsideCwd`, `logJudgePaths`, the ledger lines, the counters and
+  the widget all still run on a reused pass — enforcement re-runs every time,
+  on the verdict the first pass produced. That is also why no `JudgeStageOutcome`
+  shape changed.
+- **`Judge again` forces a fresh call** (`JudgePromptDeps.forceFresh`): the
+  option exists to draw a new sample, and a cached answer would make it a
+  silent no-op. /dspat and manual Explain are out of scope for the same honesty
+  reason — both present a reading the operator asked for, and an old verdict
+  must not be painted as a fresh one.
+- **A separate Map from `judge.ts`'s LRU**, deliberately: stage 1 and stage 2
+  share one `pairDeps.input`, and that cache's key names neither the stage nor
+  the system prompt — putting stage-2 verdicts in it would hand stage 2 a
+  stage-1 verdict for the same operation. Pinned by a test.
+
+**The accepted trade.** The key covers everything *evidence-shaped*; what it
+cannot cover is stage 2's one extra input, the `## Session context` section, so
+it is out of the key: a script approved early in a task auto-allows later in a
+different task of the same session. Accepted because the alternative is no
+reuse at all (the session context almost always differs between tasks), and
+because what protects the later run is unchanged: the floor's own stops, the D19
+write bar and the D31 read feed all still fire on the reused verdict.
+
+**Honesty.** `judgeVerdictBlock` prints `(low, s2 cached)`: an operator deciding
+from that line must be able to tell a re-read from a judgment. The always-on
+judge ledger gets one `kind:"script"` line per stage-2 script pass — fresh call
+and reuse alike, one flag apart (`reused`), with each payload's path, content
+sha and size — so the win is readable from the ledger rather than inferred from
+missing rows. Stage 1 does not log one (it has no reuse question to answer).
+
+**Wiring.** `findExecutedScripts(analysis, cwd): ExecutedScript[]`
+(`analysis/script-payload.ts`, every segment, deduped by path, replacing the
+first-match reader — no shim) → `JudgmentBashInput.scripts?: JudgmentScript[]`
+(`judge/packet.ts`), rendered as one fenced section each, sharing the one
+payload budget, so **the second script is what gets withheld when they do not
+all fit, never the one the judge would have read first**; headings
+`## Script 1/2: … (untrusted)` (plain `## Script:` when there is one).
+`judge/script-verdicts.ts` holds the cache; `runJudgeStage` asks it after
+building the input and returns before the widget and `judge()` on a hit.
+`logJudgeScript` (`gate/decision-log.ts`) writes the ledger line where the
+decision is made. `resetScriptVerdictCache()` runs on `session_shutdown` next to
+`resetJudgeCache()`. Tests: 75 files / **4888** (was 74 / 4856 at 4.9.0) —
+identification (both scripts, per-segment cwd, dedupe), the packet (numbered
+sections, budget order), the cache (bust per evidence change, incomplete
+verdicts never stored, LRU eviction and refresh), and the wiring (reuse under
+/dspa only, `forceFresh`, bars-on-a-hit, the `cached` line, the ledger rows).
 
 ## 4. Phasing
 
