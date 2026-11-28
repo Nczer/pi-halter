@@ -13,6 +13,7 @@ import { homeReassigned, isCwdRelativeWord, isResolvableTarget } from "./cwd-tra
 import { inlineCodeArgIndices } from "../config/script-operand";
 import { writeOperandIndices } from "./write-roles";
 import type { ShellAssignment } from "./var-resolution";
+import { visibleAssignments } from "./var-resolution";
 import { decodeAnsiCEscapes } from "./tokenizer";
 
 // ── Lazy tree-sitter parser ────────────────────────────────────────────────
@@ -979,15 +980,12 @@ function provableArgv0Name(
 ): string | null {
   const m = resolveNodeText(nameNode).trim().match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/);
   if (!m || segIdx < 0 || segIdx >= segments.length) return null;
-  let bound = segIdx;
-  if ((segments[segIdx].subshellDepth ?? 0) > 0) {
-    let i = segIdx;
-    while (i > 0 && (segments[i - 1].subshellDepth ?? 0) > 0) i--;
-    bound = i;
-  }
-  const values = assignments.filter((a) => a.name === m[1] && a.at <= bound);
-  if (values.length !== 1) return null;
-  let v = values[0].value.trim();
+  // The resolver's own visibility rules (scope chain, last write wins, a
+  // write that may not run is only a candidate): anything but ONE value means
+  // the program name is not provable.
+  const values = visibleAssignments(segments, segIdx, assignments).get(m[1]);
+  if (!values || values.length !== 1) return null;
+  let v = values[0].trim();
   const q = v.match(/^(['"])(.*)\1$/s);
   if (q) v = q[2];
   if (!v || NON_LITERAL_VALUE_RE.test(v)) return null;
@@ -1069,6 +1067,13 @@ export interface BashSegment {
    */
   subshellDepth?: number;
   /**
+   * Chain of enclosing `( )` subshell node ids, outermost first (absent at
+   * top level). The scope identity the resolver needs: `at` alone cannot tell
+   * `( V=a ); ( cat $V )` apart from `( V=a; cat $V )`, and merging them let a
+   * write in one subshell answer a reference in its sibling (4.5.0).
+   */
+  scope?: number[];
+  /**
    * For a `cd $var` whose target is the variable of an enclosing for loop:
    * the loop's in-list words. resolveCdTarget uses them to thread a known
    * local base (single-candidate) instead of freezing to unknown.
@@ -1100,6 +1105,26 @@ const STATEMENT_ITEMS = new Set([
   "for_statement", "while_statement", "until_statement", "if_statement",
   "case_statement", "do_group", "case_item", "else_clause", "elif_clause",
   "compound_statement",
+]);
+
+/** Nodes that hold statements in their own children (the containers the
+ *  segment walker descends statement-by-statement), plus `subshell`, whose
+ *  statements are DIRECT children (measured: `( V=x )` has no `list`).
+ *  A `variable_assignment` in one of these slots is a real write to the
+ *  shell variable — at ANY nesting depth (4.5.0: only the top level was
+ *  recorded, so a `( V=/etc; cat $V )` write was invisible and the resolver
+ *  answered the reference with a stale outer value). */
+const STMT_CONTAINERS = new Set([
+  "program", "list", "subshell", "compound_statement", "do_group",
+  "if_statement", "elif_clause", "else_clause", "case_item",
+  "for_statement", "while_statement", "until_statement",
+]);
+/** Containers whose statements may not run at all — a branch body, a loop
+ *  body, or a loop HEAD (`while V=$(f); do …`). A write there is only one
+ *  possible value of the name, never the value (see ShellAssignment.mayNotRun). */
+const MAY_NOT_RUN_CONTAINERS = new Set([
+  "do_group", "if_statement", "elif_clause", "else_clause", "case_item",
+  "for_statement", "while_statement", "until_statement",
 ]);
 
 /**
@@ -1141,8 +1166,17 @@ function extractSegmentsFromNode(
   let chainStart = false;
   // Depth of enclosing `( )` subshells during the walk (see BashSegment.subshellDepth).
   let subshellDepth = 0;
+  // Chain of enclosing `( )` subshell NODE IDS, outermost first (4.5.0, see
+  // ShellAssignment.scope / BashSegment.scope). Identity, not depth: the two
+  // subshells in `( V=a ); ( cat $V )` sit at the same depth and must not
+  // merge into one scope — only an ancestor scope feeds a reference.
+  const scopeStack: number[] = [];
   // Depth of enclosing conditional branch bodies (see BashSegment.conditionalBranch).
   let branchDepth = 0;
+  // Depth of enclosing function bodies. A body runs only when the function is
+  // called (and `local` rebinds names inside it), so a write there is never
+  // the value a later reference reads — candidate at best (see mayNotRun).
+  let fnDepth = 0;
   const pushSeg = (seg: BashSegment): void => {
     if (chainStart) seg.precedingOp = ";";
     else if (pendingOp) seg.precedingOp = pendingOp;
@@ -1150,6 +1184,7 @@ function extractSegmentsFromNode(
     chainStart = false;
     if (branchDepth > 0) seg.conditionalBranch = true;
     if (subshellDepth > 0) seg.subshellDepth = subshellDepth;
+    if (scopeStack.length > 0) seg.scope = [...scopeStack];
     segments.push(seg);
   };
 
@@ -1411,45 +1446,65 @@ function extractSegmentsFromNode(
   function walk(n: TSNode): void {
     if (SKIP_TYPES.has(n.type)) return;
 
+    if (n.type === "function_definition") {
+      fnDepth++;
+      recurseAll(n);
+      fnDepth--;
+      return;
+    }
+
     // `( )` subshell: runs in a child process — every segment inside carries
     // the extra depth so cd threading stays scoped to the subshell.
     if (n.type === "subshell") {
       subshellDepth++;
+      scopeStack.push(n.id);
       // The subshell's list starts a fresh chain at the fork point.
       const outer = chainStart;
       chainStart = true;
       recurseAll(n);
       chainStart = outer;
+      scopeStack.pop();
       subshellDepth--;
       return;
     }
 
-    // Standalone top-level assignment: not a segment, but data for the
-    // resolver (f=x; cat $f). Qualifies in statement position: a direct
-    // program/list child, or inside a declaration command (export/readonly/
-    // declare) at statement position — an env prefix (command child) or a
-    // subshell-local assignment must not leak into the parent scope — and it
-    // must not be backgrounded (`f=a &` sets nothing in the parent shell).
-    if (n.type === "variable_assignment" && subshellDepth === 0) {
-      // Statement container (program/list) + the slot node that occupies the
+    // Statement assignment: not a segment, but data for the variable resolver
+    // (f=x; cat $f) and for cd threading. Qualifies in statement position — any
+    // container the walker descends (4.5.0), NOT only the top level: an
+    // invisible write is worse than no write, because the resolver then answers
+    // the reference with a stale outer value and allows a path the command never
+    // reads (`V=$HOME/x; ( V=/etc; cat $V/passwd )` allowed ~/x/passwd). An env
+    // prefix (`V=x cmd`, a `command` child) is not a shell write and stays
+    // unrecorded, and neither is a backgrounded one (`f=a &` sets nothing here).
+    if (n.type === "variable_assignment") {
+      // Statement container + the slot node that occupies the
       // statement slot (the assignment itself, or its declaration_command
       // wrapper for `export f=x`).
       const p = n.parent;
       let stmtParent: TSNode | null = null;
       let slot: TSNode = n;
-      if (p && (p.type === "program" || p.type === "list")) {
+      if (p && STMT_CONTAINERS.has(p.type)) {
         stmtParent = p;
       } else if (p && p.type === "declaration_command") {
         slot = p;
         const gp = p.parent;
-        if (gp && (gp.type === "program" || gp.type === "list")) stmtParent = gp;
+        if (gp && STMT_CONTAINERS.has(gp.type)) stmtParent = gp;
       }
       if (stmtParent) {
         for (let i = 0; i < stmtParent.childCount; i++) {
           if (stmtParent.child(i)?.id !== slot.id) continue;
           if (stmtParent.child(i + 1)?.type !== "&") {
             const m = n.text.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
-            if (m) assignments.push({ name: m[1], value: m[2], at: segments.length });
+            if (m) {
+              assignments.push({
+                name: m[1], value: m[2], at: segments.length,
+                scope: [...scopeStack],
+                ...(fnDepth > 0 || MAY_NOT_RUN_CONTAINERS.has(stmtParent.type) ||
+                  stmtParent.child(i - 1)?.type === "&&" || stmtParent.child(i - 1)?.type === "||"
+                  ? { mayNotRun: true }
+                  : {}),
+              });
+            }
           }
           break;
         }

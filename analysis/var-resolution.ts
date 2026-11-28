@@ -48,6 +48,16 @@ export interface ShellAssignment {
   /** Number of segments emitted at the assignment's document position; a
    *  reference in segment r sees it iff `at` is within r's visibility bound. */
   at: number;
+  /** Chain of enclosing `( )` subshell node ids, outermost first (absent at
+   *  top level). A write reaches only a reference whose own chain starts with
+   *  it: the two subshells of `( V=a ); ( cat $V )` sit at one depth but not
+   *  in one scope, and treating them as one answered the second with the
+   *  first's value (4.5.0). */
+  scope?: number[];
+  /** The write sits where bash may not run it — a branch or loop body, a loop
+   *  head, the tail of `&&` / `||`. Its value is one CANDIDATE for the name,
+   *  never the value (see visibleAssignments). */
+  mayNotRun?: boolean;
 }
 
 /** A reference the analysis could not statically bind. */
@@ -270,31 +280,110 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
   return collapsed ? { kind: "literal", value: out, globCollapsed: true } : { kind: "literal", value: out };
 }
 
+/** Chain `a` encloses nothing outside chain `b` — `a` is `b` or an ancestor of
+ *  it. The top level (`[]`) is every scope's ancestor. */function isScopePrefix(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length > b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Stands in for “a value we cannot pin”: it carries a `$`, so every attempt to
+ *  resolve it fails (and `assignments.has(name)` stays true, so no `:-` default
+ *  and no closed-set $HOME applies behind it). */
+const UNPINNABLE = "$\u27e8unpinnable\u27e9";
+
+/** The names a value expression references (`$B`, `${B}`, `${B:-d}`). */
+export function referencedVars(v: string): string[] {
+  const out: string[] = [];
+  for (const m of v.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
+    out.push(m[1] ?? m[2]);
+  }
+  return out;
+}
+
 /**
- * Local assignments visible to the reference in segment `refIdx`: a depth-0
- * segment sees those before it in document order (at <= refIdx); a segment
- * inside a ( ) subshell inherits only those made before the subshell's first
- * segment (the fork point) — assignments inside the subshell are local to
- * the child and never visible (from inside or out).
+ * Values the reference in segment `refIdx` may stand for, per name — in
+ * document order, at most ONE unless the command can branch.
+ *
+ * Visibility follows the scope chain:
+ *  - the reference's own scope: everything assigned before it;
+ *  - an ANCESTOR scope: everything assigned before this run began (a subshell
+ *    inherits the parent's variables; its own writes stay inside it);
+ *  - a child or a SIBLING scope: never. The pre-4.5.0 rule walked back over
+ *    `subshellDepth`, which merged siblings — `( V=a ); ( cat $V )` resolved
+ *    `$V` to `a`, a value that had never been set in that subshell.
+ *
+ * The value is the LAST unconditional write in document order: writes before it
+ * are dead, and a child scope's write necessarily comes later than its parent's.
+ * Every MAY-NOT-RUN write after it adds a candidate instead of overriding —
+ * after `V=a; if x; then V=b; fi` the name stands for `a` or `b`, and the
+ * caller decides worst case (resolveAt). A name whose writes all may not run
+ * stays unassigned: bash may never have set it (unchanged).
+ *
+ * A value that references another name is POISONED (`[UNPINNABLE]`, which no
+ * real expansion can produce) when that name is written again after it — see
+ * `pinnable` below. Poisoned reads behave like unresolvable ones: the gate
+ * prompts instead of trusting a location.
  */
 export function visibleAssignments(
   segments: BashSegment[],
   refIdx: number,
   assignments: ShellAssignment[],
 ): Map<string, string[]> {
-  const depth = segments[refIdx]?.subshellDepth ?? 0;
-  let bound = refIdx;
-  if (depth > 0) {
-    let i = refIdx;
-    while (i > 0 && (segments[i - 1].subshellDepth ?? 0) > 0) i--;
-    bound = i;
-  }
+  const chain = segments[refIdx]?.scope ?? [];
+  // First segment of the run that contains refIdx and lives in the child scope
+  // one level below `depth` — the fork point an ancestor write must precede.
+  const forkAt = (depth: number): number => {
+    const child = chain.slice(0, depth + 1);
+    let k = refIdx;
+    while (k > 0 && isScopePrefix(child, segments[k - 1]?.scope ?? [])) k--;
+    return k;
+  };
+  interface Live { value: string; cond: boolean; seq: number }
+  const writes = new Map<string, Live[]>();
+  assignments.forEach((a, seq) => {
+    const scope = a.scope ?? [];
+    if (!isScopePrefix(scope, chain)) return;
+    if (a.at > (scope.length === chain.length ? refIdx : forkAt(scope.length))) return;
+    const list = writes.get(a.name);
+    if (list) list.push({ value: a.value, cond: a.mayNotRun === true, seq });
+    else writes.set(a.name, [{ value: a.value, cond: a.mayNotRun === true, seq }]);
+  });
+  // Latest VISIBLE write per name, in the records' document order.
+  const lastSeq = new Map<string, number>();
+  for (const [name, ws] of writes) lastSeq.set(name, ws[ws.length - 1].seq);
+  // A value that references another name was written AT ITS OWN SITE, but the
+  // substitution below happens against the REFERENCE's map — so the referenced
+  // name's value is only the same one if nothing wrote it after this write.
+  // Otherwise the resolver would paste in a later value: `B=T; A=$B;
+  // ( B=SUB; cd $A )` threads the cd into a directory the shell never entered,
+  // and `A=p$B; ( B=/etc; cd $A )` invents a value for what bash left unset.
+  // Refusing to pin is the sound half of evaluating the dataflow forward; a
+  // name whose every visible write precedes this one is pinned exactly (4.5.0).
+  const pinnable = (w: Live) =>
+    referencedVars(w.value).every((n) => (lastSeq.get(n) ?? -1) <= w.seq);
   const m = new Map<string, string[]>();
-  for (const a of assignments) {
-    if (a.at > bound) continue;
-    const prev = m.get(a.name) ?? [];
-    prev.push(a.value);
-    m.set(a.name, prev);
+  for (const [name, ws] of writes) {
+    // Document order. An unconditional write ends the story: every value
+    // before it is dead. A MAY-NOT-RUN write after it is a further value the
+    // reference may still read. "After" is the records' own order, not `at`:
+    // `at` counts SEGMENTS, and statements that emit none (an assignment, a
+    // loop body of nothing but assignments) share one index — comparing on it
+    // left `V=/x; for i in 1; do V=/etc; done; cat $V` bound to /x.
+    const values: Live[] = [];
+    for (const w of ws) {
+      if (!w.cond) {
+        values.length = 0;
+        values.push(w);
+      } else if (values.length > 0 && !values.some((x) => x.value === w.value)) {
+        values.push(w);
+      }
+    }
+    if (values.length === 0) continue;
+    m.set(
+      name,
+      values.some((w) => !pinnable(w)) ? [UNPINNABLE] : values.map((w) => w.value),
+    );
   }
   return m;
 }
@@ -324,6 +413,31 @@ type OneRef =
   | { kind: "outside"; paths: string[] }
   | { kind: "sentinel"; reason: "var" | "base" };
 
+/** Ceiling on the value combinations one reference may be resolved over. Past
+ *  it the marker stands (approval) rather than a guess, and a long branchy
+ *  script stays bounded. */
+const MAX_VALUE_VARIANTS = 16;
+
+/**
+ * One map per possible world: every ambiguous name pinned to a single
+ * candidate. Null when nothing is ambiguous (one resolution suffices) or when
+ * the product is over the cap — the caller then resolves against the ambiguous
+ * map, whose multi-valued names land on the marker as they always did.
+ */
+function pinVariants(visible: Map<string, string[]>): Map<string, string[]>[] | null {
+  let combos: Map<string, string[]>[] | null = null;
+  for (const [name, values] of visible) {
+    if (values.length < 2) continue;
+    if (combos === null) {
+      combos = values.map((v) => new Map(visible).set(name, [v]));
+    } else {
+      if (combos.length * values.length > MAX_VALUE_VARIANTS) return null;
+      combos = combos.flatMap((c) => values.map((v) => new Map(c).set(name, [v])));
+    }
+  }
+  return combos;
+}
+
 /** Resolve against one candidate segment index. */
 function resolveAt(
   ref: OpaqueRef,
@@ -351,22 +465,37 @@ function resolveAt(
       ? { kind: "outside", paths: [...new Set(outside)] }
       : { kind: "inside" };
   }
-  let sub: SubResult;
-  if (ref.kind === "cwdLocal") {
-    sub = { kind: "cwdLocal" }; // in-list words (bare / globs / $(find …)) are base-relative by construction
-  } else {
-    sub = resolveValue(ref.raw, 0, visibleAssignments(segments, idx, assignments), homeStatic);
+  if (ref.kind === "cwdLocal") return land({ kind: "cwdLocal" }); // in-list words are base-relative by construction
+  const visible = visibleAssignments(segments, idx, assignments);
+  const variants = pinVariants(visible);
+  // Ambiguity beyond the cap: resolve against the map as it stands, where a
+  // multi-valued name lands on the marker as it always did.
+  if (variants === null) return land(resolveValue(ref.raw, 0, visible, homeStatic));
+  // Every possible value counts: a variant that lands outside is a read the
+  // command may perform, so the worst case decides (sentinel > outside >
+  // inside). `V=$HOME/x; ( V=/etc; cat $V/passwd )` names /etc/passwd instead
+  // of allowing the ~/x/passwd the stale value points at.
+  const outside: string[] = [];
+  for (const pin of variants) {
+    const r = land(resolveValue(ref.raw, 0, pin, homeStatic));
+    if (r.kind === "sentinel") return r;
+    if (r.kind === "outside") outside.push(...r.paths);
   }
-  if (sub === null) return { kind: "sentinel", reason: "var" };
-  let resolved: string;
-  if (sub.kind === "cwdLocal") {
-    if (base === null) return { kind: "sentinel", reason: "base" };
-    resolved = resolvePathReal(".", base);
-  } else {
-    if (!path.isAbsolute(sub.value) && base === null) return { kind: "sentinel", reason: "base" };
-    resolved = resolvePathReal(sub.value, base ?? sessionCwd);
+  return outside.length ? { kind: "outside", paths: [...new Set(outside)] } : { kind: "inside" };
+
+  // The value the reference stands for, against this segment's base.
+  function land(sub: SubResult): OneRef {
+    if (sub === null) return { kind: "sentinel", reason: "var" };
+    let resolved: string;
+    if (sub.kind === "cwdLocal") {
+      if (base === null) return { kind: "sentinel", reason: "base" };
+      resolved = resolvePathReal(".", base);
+    } else {
+      if (!path.isAbsolute(sub.value) && base === null) return { kind: "sentinel", reason: "base" };
+      resolved = resolvePathReal(sub.value, base ?? sessionCwd);
+    }
+    return isInside(resolved) ? { kind: "inside" } : { kind: "outside", paths: [resolved] };
   }
-  return isInside(resolved) ? { kind: "inside" } : { kind: "outside", paths: [resolved] };
 }
 
 /**

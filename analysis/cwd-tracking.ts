@@ -155,34 +155,21 @@ function referencedNames(raw: string, visible: Map<string, string[]>, cap = 32):
  *  • dynamicallyWritten — a writer the records do not model (unset / read /
  *    mapfile, a for/select header, printf -v, a bare local/declare, `+=`,
  *    `(( NAME= ))`, `++`, `eval`);
- *  • a recorded write to the name that the visibility bound filters out is
- *    impossible to detect (the parser does not record subshell-local `V=` at
- *    all), so the guard is the text count instead: every `NAME=` shape in the
- *    command must be covered by the records — an uncovered one (a subshell, an
- *    if/then arm, a loop body) means whatever is visible may be stale;
- *  • an assignment SHAPE in the text the records do not cover — the parser
- *    records statement-position depth-0 assignments only, so a `V=` in an
- *    if/then arm or a loop body changes the value invisibly;
  *  • an array assignment (`$S` is then its FIRST element, not the text);
- *  • several visible values for one name, a glob, or a command substitution —
- *    strictLiteral refuses those itself. */
+ *  • several possible values for one name, a glob, or a command substitution —
+ *    strictLiteral refuses those itself. Since 4.5.0 the records cover every
+ *    statement-position write at any nesting depth, and visibleAssignments
+ *    applies the scope chain and the last-write-wins rule, so a subshell-local
+ *    or branch-arm write reaches here as a second candidate and the cd keeps no
+ *    binding. (The text-count regex this replaces could only guess that the
+ *    records were complete; an env-prefix `V=x cd $V` was the shape it refused
+ *    for no reason.) */
 function cdLiteralTarget(target: string, statics: CdStatics, homeFixed: boolean): string | null {
   const { segments, idx, assignments, commandText } = statics;
   if (!assignments || assignments.length === 0) return null;
   const visible = visibleAssignments(segments, idx, assignments);
   for (const name of referencedNames(target, visible)) {
     if (dynamicallyWritten(name, commandText)) return null;
-    // The records must cover EVERY assignment shape in the command text. The
-    // parser records statement-position depth-0 assignments only, so a `V=` in
-    // a ( ) subshell, an if/then arm or a loop body changes the value with no
-    // record at all (`V=/x; ( V=/etc; cd $V )` would cd to /x); an env-prefix
-    // `V=x cmd` counts on the text side and never in the records — a rarer
-    // shape, and it costs one prompt. A later top-level `V=` IS recorded, so
-    // the count stays even and the cd keeps its binding.
-    const recs = assignments.reduce((n, a) => n + (a.name === name ? 1 : 0), 0);
-    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const textWrites = (commandText.match(new RegExp(`(?:^|[;&|()\\s])${esc}=`, "g")) ?? []).length;
-    if (recs < textWrites) return null;
     // `S=(a b)` is recorded with the parenthesized text; `$S` expands to the
     // first element, so the recorded text is not the value.
     if ((visible.get(name) ?? []).some((v) => v.trimStart().startsWith("("))) return null;
