@@ -1917,7 +1917,7 @@ before this change: 53 `kind:"paths"` rows, 225 reported paths, replayed
 through `makeManualBar(createStore(), row.cwd)`): 26 `floorMisses` entries in
 12 rows (19 distinct location strings) → **7 would stop / 19 already in-bar**,
 from **4 distinct locations**, each named by a real operand:
-`/home/nczer/.venv/bin/python`, `/mnt/Ndr/node_modules/.bin/vitest` (both the
+`~/.venv/bin/python`, `/mnt/Ndr/node_modules/.bin/vitest` (both the
 argv0/install-tree class queue item 10 handles properly),
 `/mnt/Ndr/ab/pj3-pre.json` (an env-var value), and
 `/mnt/Fast/Pi/agent-ext-snapshots-repo.git` ×4 (a bare `git --git-dir=`).
