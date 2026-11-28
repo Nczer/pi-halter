@@ -45,6 +45,7 @@
  * one set the matching env var to a tmp path per-test.
  */
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { rememberedDirOf } from "../analysis/path-util";
@@ -54,6 +55,7 @@ import { summarizePrompt } from "../ui/prompt-builder";
 import type {Decision, FilePromptData, PermissionRequest, PromptData, StopClass} from "../decide/types";
 import type {Store} from "./store";
 import type {JudgeFailReason, JudgeResult} from "../judge/judge";
+import type {JudgmentInput} from "../judge/packet";
 import { judgePathLogFields } from "../judge/paths";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -559,7 +561,7 @@ export interface JudgeLogEntry {
   /** diff — stage 2 (session context) tightened over stateless stage 1 ·
    *  infra — a stage produced no verdict ·
    *  paths — stage-2 path report vs the floor (D13). */
-  kind: "diff" | "infra" | "paths";
+  kind: "diff" | "infra" | "paths" | "script";
   /** The regime that produced the signal. */
   mode: JudgeLogMode;
   /** The working dir the command ran in — the base a relative word resolves
@@ -600,6 +602,14 @@ export interface JudgeLogEntry {
   // actionable — which payload to bound, not just that one overflowed — and
   // keeps a size claim in the ledger checkable instead of reconstructed.
   packetChars?: number;
+  // kind: "script" (D32) — one line per stage-2 pass over a command that
+  // executes script files: `reused` says the verdict came from the session's
+  // script cache (no model call, no packet), `files` names each payload with
+  // a content hash so a re-run shows the same sha and an EDIT shows a new sha
+  // on the same path, and `bytes` totals what a fresh call would have sent.
+  reused?: boolean;
+  files?: { p: string; sha: string; bytes: number }[];
+  bytes?: number;
   // kind: "paths" — both sides of the floor↔judge disagreement: the floor's
   // own path set (sentinels included), the report as sanitized, and the
   // mismatch split by cause — floorMisses (judge-reported paths the floor
@@ -692,6 +702,39 @@ export function logJudgeDiff(
     cmd: judgeCmdOf(pd),
     s1: `${v1.approve}/${v1.risk}`,
     s2: `${v2.approve}/${v2.risk}`,
+  });
+}
+
+/**
+ * D32: the stage-2 script pass, one line per pass (fresh call or reuse) — the
+ * reuse win has to be readable from the ledger, not inferred from the absence
+ * of rows. Written where the decision is made (runJudgeStage), so a cache hit
+ * and a model call are visible as the same kind of event with one flag apart.
+ * Never throws (logJudge swallows).
+ */
+export function logJudgeScript(
+  pd: PromptData,
+  mode: JudgeLogMode,
+  input: JudgmentInput,
+  model: string,
+  reused: boolean,
+): void {
+  const scripts = "scripts" in input ? input.scripts ?? [] : [];
+  if (scripts.length === 0) return;
+  logJudge({
+    kind: "script",
+    mode,
+    stage: 2,
+    cwd: "cwd" in pd ? pd.cwd : undefined,
+    cmd: judgeCmdOf(pd),
+    model,
+    reused,
+    bytes: scripts.reduce((n, s) => n + s.content.length, 0),
+    files: scripts.map((s) => ({
+      p: s.path,
+      sha: createHash("sha256").update(s.content, "utf-8").digest("hex").slice(0, 12),
+      bytes: s.content.length,
+    })),
   });
 }
 

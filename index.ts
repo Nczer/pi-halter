@@ -9,6 +9,7 @@ import { onStatusChange } from "./modes/status-bus";
 import { isDecisionLogEnabled, setDecisionLogEnabled } from "./gate/decision-log";
 import { isLedgerLogEnabled, setLedgerLogEnabled } from "./config/logging";
 import {readJudgeSettings, writeJudgeSettings, resetJudgeCache, THINKING_VALUES, JudgeSettings} from "./judge/judge";
+import {resetScriptVerdictCache} from "./judge/script-verdicts";
 import {judgeStatus} from "./judge/verdict";
 import { resetPathResolverCache } from "./judge/path-resolver";
 import { store, registerConfigTrustedPackages } from "./gate/store";
@@ -90,6 +91,7 @@ export default async function halterExtension(pi: ExtensionAPI) {
     resetDspat();
     resetDspa();
     resetJudgeCache();
+    resetScriptVerdictCache(); // D32: a judged script is session state
     resetPathResolverCache(); // confirmed path resolutions are session state
     ctx.ui.setStatus("halter", undefined);
     // Defensive: same-process /reload from a pre-status build could still

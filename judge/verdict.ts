@@ -32,7 +32,8 @@ import type {JudgmentBashInput, JudgmentInput, JudgmentScript} from "./packet";
 import { buildSessionContext } from "./session-context";
 import { isDspaActive, setDspaJudging } from "../modes/dspa-mode";
 import { isDspatActive, setDspatJudging } from "../modes/dspat-mode";
-import { logJudgeInfra } from "../gate/decision-log";
+import { logJudgeInfra, logJudgeScript } from "../gate/decision-log";
+import { scriptVerdictGet, scriptVerdictKey, scriptVerdictSet } from "./script-verdicts";
 
 // ── Stage-2 timeout headroom ──
 
@@ -209,6 +210,10 @@ export interface JudgePromptDeps {
    *  judge(), not here) and building it costs a stat/read per reported path,
    *  so a stage pair without this builds it twice for the same operation. */
   input?: JudgmentInput;
+  /** D32: bypass the session script cache and ask the model again. Only the
+   *  "Judge again" retry sets it — there, the operator is explicitly asking
+   *  for a new sample, and a cached answer would be a silent no-op. */
+  forceFresh?: boolean;
 }
 
 /**
@@ -258,6 +263,25 @@ async function runJudgeStage(
     }
 
     const input = deps.input ?? (await buildJudgmentInput(pd, store));
+
+    // D32: a script-bearing command always escalates to stage 2, and stage 2
+    // is uncached — so the same script text used to go out (and be re-verdicted)
+    // on every run: 41 script runs in the last 260 bash ledger rows, one test
+    // file sent 8× at 81 KB. Ask the session's script cache before spending a
+    // call. ONLY the model call is reused — the D19 write bar, the D31 read
+    // feed, the ledger lines and the counters all still run on this pass, on
+    // the stored verdict.
+    const modelStr = `${model.provider}/${model.id}`;
+    const scriptKey =
+      stage === 2 && dspaMode && !deps.forceFresh &&
+      ("scripts" in input ? input.scripts?.length ?? 0 : 0) > 0
+        ? scriptVerdictKey(input, modelStr)
+        : null;
+    const scriptHit = scriptKey ? scriptVerdictGet(scriptKey) : undefined;
+    if (scriptHit) {
+      logJudgeScript(pd, logMode, input, modelStr, true);
+      return { verdict: scriptHit };
+    }
 
     try {
       if (dspaMode) setDspaJudging(stage as 1 | 2, ctx);
@@ -325,6 +349,10 @@ async function runJudgeStage(
         latencyMs: result.latencyMs,
       };
     }
+    if (scriptKey) scriptVerdictSet(scriptKey, result);
+    // The script line is a stage-2 event (that is the pass the cache serves);
+    // stage 1 carries the same packet but has no reuse question to answer.
+    if (stage === 2) logJudgeScript(pd, logMode, input, modelStr, false);
     return { verdict: result };
   } catch {
     return { verdict: null, failReason: "call-failed" };
@@ -446,5 +474,9 @@ export function judgeVerdictBlock(
     : verdict.approve === "defer" ? "DEFER"
     : "REJECT";
   const risk = verdict.risk ? `${verdict.risk}, ` : "";
-  return `${verdict.explanation}\n→ ${suggestion} (${risk}s${stage})${note ? ` · ${note}` : ""}`;
+  // D32: `cached` says the verdict was not freshly produced — stage 1's LRU
+  // hit or the session's script verdict (D32). The operator decides on the
+  // same line either way, but must be able to tell a re-read from a judgment.
+  const cache = verdict.cached ? " cached" : "";
+  return `${verdict.explanation}\n→ ${suggestion} (${risk}s${stage}${cache})${note ? ` · ${note}` : ""}`;
 }

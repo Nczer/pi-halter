@@ -549,7 +549,13 @@ export function judgeToolChoice(model: Model<any>): string {
 /** Whole-input hash: same operation bytes → same verdict, for all three
  * operation types (the script/args content is part of the JSON, so edited
  * scripts or changed args never reuse a stale verdict). */
-function cacheKey(input: JudgmentInput, modelId: string): string {
+/**
+ * The identity of one judgment: the model plus the whole evidence set.
+ * Exported for the session script cache (script-verdicts.ts, D32), which must
+ * key on exactly the same bytes so the two caches can never disagree about
+ * what "the same operation" means.
+ */
+export function judgmentCacheKey(input: JudgmentInput, modelId: string): string {
   return sha256(`${modelId}\u0000${JSON.stringify(input)}`);
 }
 
@@ -699,7 +705,7 @@ export function replyDiag(reply: AssistantMessage): string {
 
 async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<JudgeResult> {
   const modelId = `${opts.model.provider}/${opts.model.id}`;
-  const key = cacheKey(input, modelId);
+  const key = judgmentCacheKey(input, modelId);
   const hit = opts.uncached ? undefined : cacheGet(key);
   if (hit) return hit;
 

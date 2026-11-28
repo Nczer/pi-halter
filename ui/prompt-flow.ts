@@ -348,7 +348,9 @@ export async function showPrompt(
    * "Judge again" (dspa fall-through, floor passed, the judge call failed):
    * the final verdict is stage 1's or absent — the model was unreachable or
    * a call produced no verdict within its deadline. Re-run the intent pass —
-   * a fresh, uncached stage-2 call (the model may have been busy loading).
+   * a fresh call (the model may have been busy loading): `forceFresh` also
+   * steps over the D32 session script cache, since the operator asked for a
+   * new sample and a re-read of the old verdict would be a silent no-op.
    * An approving verdict auto-allows (the same side effects as the original
    * attempt — the log line is a plain stage-2 approval); anything else
    * re-shows the prompt with the new verdict (or a failure note).
@@ -373,7 +375,7 @@ export async function showPrompt(
             // Immediate feedback while the re-run is in flight (the widget
             // line shows the stage too, but the prompt has the focus).
             try { ctx.ui.notify("⚖️ Judge: stage 2 re-running…"); } catch { /* no UI */ }
-            const o2 = await getStage2Outcome(pd, ctx, store);
+            const o2 = await getStage2Outcome(pd, ctx, store, { forceFresh: true });
             const v2 = o2.verdict;
             // D17: the retry's stage-2 verdict vs the carried stage-1
             // verdict is a stage pair too — log its disagreement.

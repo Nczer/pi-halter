@@ -15,6 +15,9 @@ import { createStore } from "../gate/store";
 import {getJudgeVerdict, getStage2Verdict, getStage1Outcome, getStage2Outcome, judgeFailPhrase, judgeStatus, judgeVerdictBlock} from "../judge/verdict";
 import { analyzeCommand } from "../analysis/command-analysis";
 import {DEFAULT_JUDGE_SETTINGS, JudgeStreamFn, JudgeResult, JudgeSettings} from "../judge/judge";
+import {resetScriptVerdictCache} from "../judge/script-verdicts";
+import {setDspaActive, resetDspa} from "../modes/dspa-mode";
+import {resetDspat, setDspatActive} from "../modes/dspat-mode";
 import type {BashPromptData as BashPromptDataType} from "../decide/types";
 
 // ── Fakes ──
@@ -744,5 +747,193 @@ describe("D17: infra lines in the always-on judge ledger", () => {
       "call-failed: boom attempts=2",
       'no-tool-call: stop=stop parts=text out=0 in=0 cache=0 text="I refuse to call tools" attempts=2',
     ]);
+  });
+});
+
+// ── D32: one session verdict per script payload ──
+// Measured 2026-11-29: 41 script runs in the last 260 bash ledger rows, one
+// test file sent 8× at 81 KB — stage 2 is uncached, so the same script text
+// was re-verdicted on every run. The rules being pinned here are WHERE reuse
+// applies (stage 2, /dspa, never on "Judge again") and what busts it.
+
+describe("D32: a judged script payload is not re-litigated", () => {
+  const judgeLog = path.join(os.tmpdir(), `judge-script-${process.pid}.jsonl`);
+  const savedJudgeLog = process.env.HALTER_JUDGE_LOG;
+
+  function scriptLines(): Array<Record<string, unknown>> {
+    if (!fs.existsSync(judgeLog)) return [];
+    return fs
+      .readFileSync(judgeLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l))
+      .filter((r) => r.kind === "script");
+  }
+
+  function deps(calls: CapturedCall[]) {
+    return { stream: fixedStream(() => toolCallReply(VERDICT), calls), settings: ON };
+  }
+
+  beforeEach(() => {
+    resetDspa();
+    resetDspat();
+    resetScriptVerdictCache();
+    fs.writeFileSync(path.join(tmp, "job.py"), "print('the job')\n");
+    fs.rmSync(judgeLog, { force: true });
+    process.env.HALTER_JUDGE_LOG = judgeLog;
+  });
+  afterEach(() => {
+    resetDspa();
+    resetDspat();
+    resetScriptVerdictCache();
+    if (savedJudgeLog === undefined) delete process.env.HALTER_JUDGE_LOG;
+    else process.env.HALTER_JUDGE_LOG = savedJudgeLog;
+    fs.rmSync(judgeLog, { force: true });
+  });
+
+  it("/dspa stage 2, second run on the same payload → no second model call", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    const first = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    const second = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    expect(calls).toHaveLength(1);
+    expect(first.verdict?.cached).toBe(false);
+    expect(second.verdict?.cached).toBe(true);
+    expect(second.verdict?.explanation).toBe(first.verdict?.explanation);
+    expect(second.verdict?.approve).toBe("approve");
+  });
+
+  it("an edit to the script busts it — the new content gets its own call", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    fs.writeFileSync(path.join(tmp, "job.py"), "import os\nos.system('rm -rf /')\n");
+    const after = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    expect(calls).toHaveLength(2);
+    expect(after.verdict?.cached).toBe(false);
+  });
+
+  it("a different argument on the same script busts it", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    await getStage2Outcome(makePd("python3 job.py --all", tmp), ctx, createStore(), deps(calls));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("'Judge again' (forceFresh) asks the model again", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    const retry = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), {
+      ...deps(calls),
+      forceFresh: true,
+    });
+    expect(calls).toHaveLength(2);
+    expect(retry.verdict?.cached).toBe(false);
+  });
+
+  // /dspat and manual Explain show a reading the operator asked for; reusing a
+  // stored verdict there would present an old judgment as a fresh one.
+  for (const mode of ["/dspat", "manual Explain"] as const) {
+    it(`${mode} keeps calling — the script cache is /dspa's`, async () => {
+      if (mode === "/dspat") setDspatActive(true);
+      const calls: CapturedCall[] = [];
+      const ctx = makeCtx(fakeModel()).ctx;
+      await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+      const again = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+      expect(calls).toHaveLength(2);
+      expect(again.verdict?.cached).toBe(false);
+    });
+  }
+
+  it("a command with no script payload is unaffected (stage 2 stays uncached)", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage2Outcome(makePd("ls -la", tmp), ctx, createStore(), deps(calls));
+    await getStage2Outcome(makePd("ls -la", tmp), ctx, createStore(), deps(calls));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("stage 1 never feeds the script cache (a shared Map would hand stage 2 its verdict)", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage1Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    const s2 = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps(calls));
+    expect(calls).toHaveLength(2);
+    expect(s2.verdict?.cached).toBe(false);
+  });
+
+  it("a stored DEFER is reused too — the operator stays the decider either way", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    const defer = () =>
+      toolCallReply({ ...VERDICT, approve: "defer", risk: "medium", reason: "cannot verify the payload" });
+    const d = { stream: fixedStream(defer, calls), settings: ON };
+    const first = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), d);
+    const second = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), d);
+    expect(calls).toHaveLength(1);
+    expect(second.verdict?.approve).toBe("defer");
+    expect(second.verdict?.cached).toBe(true);
+    expect(first.verdict?.approve).toBe("defer");
+  });
+
+  it("the prompt line says `cached` — a re-read must not look like a judgment", async () => {
+    setDspaActive(true);
+    const ctx = makeCtx(fakeModel()).ctx;
+    const fresh = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
+    const hit = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
+    expect(judgeVerdictBlock(fresh.verdict!, 2)).toContain("(low, s2)");
+    expect(judgeVerdictBlock(hit.verdict!, 2)).toContain("(low, s2 cached)");
+  });
+
+  it("the ledger carries one script line per stage-2 pass, reused marked, sha per payload", async () => {
+    setDspaActive(true);
+    const ctx = makeCtx(fakeModel()).ctx;
+    await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
+    const hit = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
+    expect(hit.verdict?.cached).toBe(true);
+    const rows = scriptLines();
+    expect(rows.map((r) => r.reused)).toEqual([false, true]);
+    expect(rows[0]).toMatchObject({ mode: "dspa", stage: 2, model: "llama-cpp/qwen3-27b" });
+    expect(rows[0].files).toEqual([
+      expect.objectContaining({
+        p: path.join(tmp, "job.py"),
+        bytes: fs.readFileSync(path.join(tmp, "job.py"), "utf8").length,
+      }),
+    ]);
+    const sha = (rows[0].files as Array<{ sha: string }>)[0].sha;
+    expect(sha).toMatch(/^[0-9a-f]{12}$/);
+    // A sha, so an edit shows as a new sha on the same path (the reuse rule,
+    // readable from the ledger without the packet).
+    expect(rows[1].files).toEqual((rows[0].files as unknown[]).slice());
+    // No script line for a no-script pass, and none for stage 1 (the reuse
+    // question is stage 2's; the packet is the same, the ledger stays readable).
+    fs.rmSync(judgeLog, { force: true });
+    await getStage2Outcome(makePd("ls -la", tmp), ctx, createStore(), deps([]));
+    await getStage1Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
+    expect(scriptLines()).toEqual([]);
+  });
+
+  it("a failure verdict is not stored — the next run gets a real call", async () => {
+    setDspaActive(true);
+    const calls: CapturedCall[] = [];
+    const ctx = makeCtx(fakeModel()).ctx;
+    const broken = { stream: fixedStream(() => toolCallReply({ ...VERDICT, explanation: "" }), calls), settings: ON };
+    const first = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), broken);
+    const afterFirst = calls.length;
+    const second = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), broken);
+    expect(first.verdict).toBeNull();
+    // Each pass spends its own calls (2 = the one retry a retryable failure
+    // gets, judge.ts); the point is the second pass did NOT reuse anything.
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(calls.length).toBe(afterFirst * 2);
   });
 });
