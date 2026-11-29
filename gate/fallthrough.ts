@@ -609,37 +609,29 @@ async function tryIntentOverMiss(
 }
 
 /**
- * Which advisory floor stops pay a blocking judge call before the prompt
- * (D16, docs/dspa-redesign.md; amended 2026-11-27 and 2026-11-28). A floor
- * stop always stands — a verdict here is advice for the operator, never an
- * auto-allow — so the call is made where it can say something the floor's own
- * reason does not: egress, the absolute bar, danger, credentials, the identity
- * of a package about to be fetched, and the outside-base stop (a read or a
- * write outside what this session is scoped to).
+ * Every advisory floor stop pays a BLOCKING judge call before the prompt
+ * renders (D16, docs/dspa-redesign.md; scoped by D28 on 2026-11-27, un-scoped
+ * again by D36 on 2026-11-29). The floor's stop always stands — a verdict here
+ * is advice for the operator, never an auto-allow (V-h) — and the call is what
+ * makes the prompt answerable: stage 1 reads the raw command text, so it can
+ * name the directory a `rm -rf out-new$i` lands in, which is exactly the
+ * question the floor's own reason cannot answer.
  *
- * `outside-base` was in this set, left it on the 2026-11-27 measurement (96
- * floor stops: outside-base drew `approve` 27/36 and the operator allowed all
- * 36), and came back on 2026-11-28 because the bare prompt turned out not to
- * be self-explanatory: a scratch `rm -rf <dir>` outside base showed only the
- * generic flag text (`recursive delete`, `forced delete`, `file modification`)
- * with `judgeSkipped: not-run`, and the operator's question — WHERE will this
- * remove, and is that directory what I think it is — is exactly what stage 1
- * answers and the floor's reason does not. The scope classes that stay bare
- * (`delete-scale`, `full-fs-scan`, `unverifiable-glob`, `unvetted-option`,
- * `tool-consent`) state a shape, not a place. `Explain` stays available on
- * every stop. What a verdict may never do is clear the stop (V-h: a bar keyed
- * on blast radius or location is the operator's call), so this is one extra
- * stage-1 call per outside-base prompt and nothing else — D22's stage-2 skip
- * still applies.
+ * D28 judged six classes and let `delete-scale`, `full-fs-scan`,
+ * `unverifiable-glob`, `unvetted-option` and `tool-consent` prompt bare, on the
+ * argument that a pure-scope stop "names its exact locations in its own
+ * reason". `outside-base` was pulled back into the judged set the next day as
+ * that argument's first counterexample; D36 drops the scoping for the rest,
+ * because a `delete target not static (<token>)` reason states a PARSE fact and
+ * the location is the unknown — a bare prompt cannot answer the question it
+ * raises (5 `delete-scale` floor stops on 2026-11-29, every one logged
+ * `judgeSkipped: not-run`). The token argument also no longer holds: a stop
+ * carrying unresolved tokens ALREADY pays an LLM call before the prompt
+ * renders (`judge/path-resolver.ts`, awaited at `ui/prompt-flow.ts:114`), so
+ * those prompts were spending a call, printing its output as a `→ LLM:` path
+ * list, and still rendering no verdict. `Explain` stays, for a verdict that
+ * failed or never came — never as the only route to one.
  */
-export const ADVISORY_JUDGED_STOPS: ReadonlySet<StopClass> = new Set([
-  "network-egress",
-  "absolute-bar",
-  "dangerous",
-  "credential-pattern",
-  "untrusted-package",
-  "outside-base",
-]);
 
 /**
  * D22 skips stage 2 when stage 1 approved (the stop stands either way, so the
@@ -654,9 +646,10 @@ export const CONTEXT_ALWAYS_STOPS: ReadonlySet<StopClass> = new Set(["untrusted-
 /**
  * Two-stage dspa attempt (docs/dspa-redesign.md, D2/Q4):
  *  1. Hard gate (dspa-gate.ts) — the floor; failure → advisory
- *     fall-through (D16/D22): on ADVISORY_JUDGED_STOPS stage 1 runs and its
- *     verdict renders in the prompt, stage 2 only when stage 1 did not
- *     approve (CONTEXT_ALWAYS_STOPS exempt); the rest prompt bare.
+ *     fall-through (D16/D22/D36): EVERY advisory stop runs stage 1, before the
+ *     prompt renders, and its verdict shows there; stage 2 runs only when
+ *     stage 1 did not approve (CONTEXT_ALWAYS_STOPS exempt). Only a stop that
+ *     opts out of `advisory` prompts bare.
  *  2. Stage 1 (stateless, cached): approve+low → auto-allow. Skipped
  *     entirely for a bash command that executes a file script (T3,
  *     content-classes: the class always escalates, so stage 1 would only
@@ -689,10 +682,10 @@ export async function tryDspaAutoAllow(
       return await tryIntentOverMiss(request, pd, ctx, store, gateResult, deps);
     }
     // D16/D22 (docs/dspa-redesign.md): a judged stop is advisory — the floor's
-    // stop stands either way, never an auto-allow. Advisory stops outside
-    // ADVISORY_JUDGED_STOPS take the bare fall-through below (`Explain` is the
-    // on-demand judge call for them).
-    if (gateResult.advisory && ADVISORY_JUDGED_STOPS.has(gateResult.stopClass)) {
+    // stop stands either way, never an auto-allow. D36: every advisory stop
+    // pays the call — `Explain` is the retry for a verdict that failed or
+    // never came, never the route to the first one.
+    if (gateResult.advisory) {
       // One packet for the pair (stage 2 runs unless stage 1 approved): it is
       // stage-independent, and each build costs a stat/read per reported path.
       const pairDeps = { ...deps, input: deps.input ?? (await buildJudgmentInput(pd, store)) };
@@ -735,6 +728,9 @@ export async function tryDspaAutoAllow(
         },
       };
     }
+    // D36: unreachable for today's stops — the gate marks every stop
+    // `advisory`, so this branch only serves a stop that opts out of advice
+    // (the field exists for that). The judge was never asked, hence `not-run`.
     recordDspaStop("gate", null);
     updateDspaWidget(ctx);
     return {

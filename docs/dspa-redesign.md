@@ -882,6 +882,11 @@ resolved.
 > is still advice, but the pre-prompt judge call is now paid only on
 > `ADVISORY_JUDGED_STOPS`; the six pure-scope stops prompt bare with `Explain`
 > on demand.*
+>
+> *Amended again by D36 (2026-11-29): that scoping is REPEALED — every
+> advisory floor stop pays the blocking stage-1 call before the prompt
+> renders. The rule returns to its 2026-09-02 letter; `Explain` is a retry for
+> a verdict that failed or never came, never the route to the first one.*
 
 The log's remaining friction: the dev-loop `cp … && npx vitest … ; rm
 <scratch>` shape hit the rm carve-out's `dangerous: [Pattern]
@@ -1262,8 +1267,8 @@ paying two sequential judge calls).
 **Decisions.**
 - **Stage 1 always runs on a floor stop** (D16 unchanged): the stop stands
   — never an auto-allow — and its verdict renders in the prompt (`—
-  advisory (floor stop stands)`). *(Amended by D28, 2026-11-27: true only for
-  `ADVISORY_JUDGED_STOPS`; the pure-scope stops prompt bare.)*
+  advisory (floor stop stands)`). *(Scoped by D28, 2026-11-27; un-scoped by
+  D36, 2026-11-29 — it holds of every advisory stop again.)*
 - **Stage 2 is skipped when stage 1 approved** (the approve, any risk
   tier): the prompt carries the stage-1 verdict. When stage 1 denied or
   produced no verdict, stage 2 runs exactly as before (the cross-check is
@@ -1706,6 +1711,12 @@ brand-new scratch that must still pass, the effective-cwd delete of the
 just-left directory, and `rm --`.
 
 ### D28. An advisory stop pays a judge call only where a verdict adds something (2026-11-27)
+
+> **Superseded by D36 (2026-11-29).** The measurement below held for the
+> classes where a verdict only restates the stop; it did not hold for the ones
+> whose reason states a PARSE failure and leaves the location unknown.
+> `ADVISORY_JUDGED_STOPS` no longer exists — every advisory stop pays the
+> call. Read the rest as the history of a two-day decision.
 
 **What this amends.** D16's "everything reaches the judge" and D22's
 "**Stage 1 always runs on a floor stop**" are now scoped, not repealed: an
@@ -2225,6 +2236,68 @@ reason they emit is a table entry — that is where a new evaluator reason surfa
 since at the gate it fails silently) plus 6 gate rows and 2 `/dspa` integration
 rows, one of which is the judge-decline path. Suite **76 files / 4913** (was 75 /
 4899 at 4.12.0), and every new row was A/B'd — they fail on HEAD.
+
+### D36. Every advisory floor stop pays the blocking judge call (2026-11-29)
+
+**What this amends.** D28's `ADVISORY_JUDGED_STOPS` is deleted. The condition
+in `gate/fallthrough.ts` is now `gateResult.advisory` alone, which is the
+invariant the gate has always honoured: every stop site in `gate/dspa-gate.ts`
+sets `advisory: true` (verified by reading every `ok: false` return — the only
+one without it is the type declaration). `judgeSkipped: "not-run"` therefore
+survives only as the defensive branch for a stop that opts out of advice, plus
+the manual regime, which never reaches this cascade.
+
+**Trigger (the operator, same day).** A doc-extract A/B loop —
+`for i in 1 2 3; do rm -rf out-new$i work-new$i; …; done` — stopped with
+`delete target not static (out-new$i)` and six `unresolved:` rows, no verdict,
+and the operator's objection was the rule, not the case: *any floor stop should
+be advised by the judge; pressing `Explain` to get the advice that already
+exists should never be the flow.*
+
+**Why D28's exclusion failed here.** D28 kept a class bare when its own reason
+already named the location. A `delete-scale` reason states the opposite: the
+floor could not name the target, which is the whole question a delete prompt
+must answer. The `for x in 1 2 3` in-list makes the reach trivially derivable
+from the command text, and stage 1 reads the command text — so the one call
+that could answer was the one D28 skipped. This is D28's own reversal mechanism
+(`outside-base`, one day earlier) applied to the rest of the set.
+
+**The cost argument had already lapsed.** D28 priced the call at ~0.6k fixed
+tokens plus a local round trip. But a stop carrying unresolved tokens
+ALREADY pays an LLM call before the prompt renders: `judge/path-resolver.ts`,
+awaited at `ui/prompt-flow.ts:114`. Those five prompts spent a call, printed
+its answer as a `→ LLM: /tmp/dxrace/out-new1 …` path list, and still rendered
+no verdict — the expensive half was in the bill, the useful half was not on
+screen.
+
+**Measured.** `.log/decisions.jsonl`, 2026-11-29: 5 `delete-scale` floor
+stops, every one `judgeVerdict: none` / `judgeSkipped: not-run`; 4 of the 5 a
+loop over a literal in-list (`$i`, `$tag`) whose targets the resolver went on
+to name in the same prompt. D28's own 96-stop sample still shows the verdict
+never *changed* these outcomes — that was never the question the operator was
+asking the prompt.
+
+**Decisions taken (grill, 2026-11-29).**
+- **D22 unchanged**: stage 1 runs, stage 2 only when stage 1 withholds, with
+  `CONTEXT_ALWAYS_STOPS` (`untrusted-package`) still exempt. No second call on
+  the common path.
+- **Blocking, not fill-in-later**: the prompt renders once the verdict is in,
+  as every judged stop does today. (Operator: pi's prompt UI cannot be updated
+  in place anyway, so async advice would be a new mechanism for a worse read.)
+- **No opt-out list any more.** The `advisory?: boolean` field on
+  `DspaGateResult` is the single lever, which is what it was added for; a
+  future bare stop declares itself bare at its own site instead of joining a
+  module-level roster.
+
+**Ledger reading after this change**: `judgeSkipped: "not-run"` on a dspa stop
+means someone added an `advisory: false` stop site — it is no longer evidence
+of a scope class. `d22` and `floor-before-verdict` carry the shape stops now.
+
+**Wiring.** `gate/fallthrough.ts` (the condition, the two cascade comments);
+`test/dspa.test.ts` (the membership-pin test is replaced by two behaviour
+rows: `rm -rf $D` → `delete-scale` pays stage 1, skips stage 2 on approve,
+logs `d22`; `find / -name tty.js` → `full-fs-scan` pays both, since its stage 1
+denied; the `CONTEXT_ALWAYS_STOPS` pin stays on its own).
 
 ## 4. Phasing
 

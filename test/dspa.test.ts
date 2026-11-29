@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gate, rejectBash, rejectFile, rejectTool } from "../gate/gate";
-import { ADVISORY_JUDGED_STOPS, CONTEXT_ALWAYS_STOPS } from "../gate/fallthrough";
+import { CONTEXT_ALWAYS_STOPS } from "../gate/fallthrough";
 import { createStore } from "../gate/store";
 import type {Decision, BashPromptData, FilePromptData, ToolPromptData, ToolRequest} from "../decide/types";
 import * as decisionEngine from "../decide/engine";
@@ -1130,21 +1130,50 @@ describe("fall-through", () => {
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
   });
 
-  it("judged-stop membership is pinned: high-risk + trust + outside-base judged, shape stops bare", () => {
-    // D16's amendment (docs/dspa-redesign.md): an advisory floor stop pays a
-    // blocking judge call only where a verdict can say more than the floor's
-    // own reason. This line is where that set is decided — widening or
-    // narrowing it is a spec change, not a refactor. `outside-base` returned
-    // here on 2026-11-28 (the bare prompt could not answer "which directory is
-    // this"); the classes that state a SHAPE, not a place, stay bare.
-    expect([...ADVISORY_JUDGED_STOPS].sort()).toEqual([
-      "absolute-bar",
-      "credential-pattern",
-      "dangerous",
-      "network-egress",
-      "outside-base",
-      "untrusted-package",
-    ]);
+  it("D36: a shape stop pays the judge call too — no bare prompt", async () => {
+    setDspaActive(true);
+    // D28 (2026-11-27) let the shape classes prompt bare on the argument that
+    // a scope stop names its own locations. It does not: `delete target not
+    // static ($D)` states a PARSE fact, and WHERE the delete lands is the
+    // question still open in front of the operator — so D36 (2026-11-29) made
+    // every advisory stop pay the call. This is the live ledger shape (5
+    // `delete-scale` floor stops on 2026-11-29, all `judgeSkipped: not-run`).
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ approve: "approve", risk: "low", explanation: "a scratch directory in a loop" }),
+    );
+    await runGate(bashDecision("rm -rf $D"));
+    expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
+    // D22's stage-2 skip still applies on an approving stage 1.
+    expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
+    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
+    expect(fallthrough?.gate.ok).toBe(false);
+    if (fallthrough?.gate && !fallthrough.gate.ok) {
+      expect(fallthrough.gate.stopClass).toBe("delete-scale");
+      expect(fallthrough.gate.advisory).toBe(true);
+    }
+    // The stop stands (no auto-allow) and the prompt carries stage 1's verdict.
+    expect(fallthrough?.verdict?.approve).toBe("approve");
+    // `d22`, not `floor-before-verdict`: what stopped the pair is the stage-2
+    // skip, and the ledger names the branch the cascade actually took.
+    expect(fallthrough?.judgeSkipped).toBe("d22");
+  });
+
+  it("D36: a scan stop pays the call too (the second shape class)", async () => {
+    setDspaActive(true);
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ approve: "deny", risk: "high", explanation: "reads the whole disk for no stated reason" }),
+    );
+    await runGate(bashDecision("find / -name tty.js"));
+    expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
+    expect(judgePrompt.getStage2Verdict).toHaveBeenCalledTimes(1);
+    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
+    if (fallthrough?.gate && !fallthrough.gate.ok) {
+      expect(fallthrough.gate.stopClass).toBe("full-fs-scan");
+    }
+    expect(fallthrough?.judgeSkipped).toBeUndefined();
+  });
+
+  it("the trust stop is the only stage-2-always class (CONTEXT_ALWAYS_STOPS)", () => {
     // D22's stage-2 skip does not apply to the trust stop (test below).
     expect([...CONTEXT_ALWAYS_STOPS]).toEqual(["untrusted-package"]);
   });
