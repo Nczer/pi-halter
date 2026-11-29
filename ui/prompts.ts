@@ -211,7 +211,12 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
       ),
     );
   }
-  const pathsRowGrantsWrites = prompt.includePathsOption
+  const primaryCoversWrites = !prompt.includePathsOption
+    && prompt.includeAlwaysOption
+    && !prompt.pathOptionCovered
+    && (prompt.writeGrantDirs?.length ?? 0) > 0
+    && (prompt.writeGrantDirs ?? []).every(d => (prompt.pathGrantDirs ?? []).includes(d));
+  const pathsRowGrantsWrites = (prompt.includePathsOption || primaryCoversWrites)
     && (prompt.writeGrantDirs ?? []).every(d => (prompt.pathGrantDirs ?? []).includes(d));
   if (prompt.writeGrantDirs?.length && cb.onWriteGrant && !pathsRowGrantsWrites) {
     const shown = prompt.writeGrantDirs.map(shortenHomePath);

@@ -31,6 +31,8 @@ let defers = 0;
  *  intent pass), null when idle — painted inline on the status line
  *  ("— judging stage 2…"); the transition refreshes the unified status. */
 let judging: 1 | 2 | null = null;
+let inFlight1 = 0;
+let inFlight2 = 0;
 
 export function setDspaActive(on: boolean): void {
   active = on;
@@ -81,6 +83,8 @@ function resetCounters(): void {
   declines = 0;
   defers = 0;
   judging = null;
+  inFlight1 = 0;
+  inFlight2 = 0;
 }
 
 /** Judge quality is model-dependent — a model switch starts stats fresh. */
@@ -113,7 +117,10 @@ export type DspaStopKind = "gate" | "deny" | "declined" | "defer";
  * the counters — the floor can stop before any judge call).
  */
 export function recordDspaStop(kind: DspaStopKind, verdictModel: string | null): void {
-  if (verdictModel !== null && verdictModel !== model) switchModel(verdictModel);
+  if (verdictModel !== null && verdictModel !== model) {
+    if (model === null) model = verdictModel;
+    else switchModel(verdictModel);
+  }
   switch (kind) {
     case "gate": gateStops++; break;
     case "deny": denials++; break;
@@ -136,9 +143,36 @@ export function getDspaJudgingStage(): 1 | 2 | null {
  * on the mode line ("— judging stage 2…").
  */
 export function setDspaJudging(stage: 1 | 2 | null, ctx: ExtensionContext): void {
+  if (stage === null) {
+    inFlight1 = 0;
+    inFlight2 = 0;
+  }
   if (judging === stage) return;
   judging = stage;
   updateDspaWidget(ctx);
+}
+
+/** Ref-counted judging indicator for concurrent tool calls (returns a release handle). */
+export function beginDspaJudging(stage: 1 | 2, ctx: ExtensionContext): () => void {
+  if (stage === 1) inFlight1++;
+  else inFlight2++;
+  const next: 1 | 2 | null = inFlight2 > 0 ? 2 : inFlight1 > 0 ? 1 : null;
+  if (judging !== next) {
+    judging = next;
+    updateDspaWidget(ctx);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (stage === 1 && inFlight1 > 0) inFlight1--;
+    else if (stage === 2 && inFlight2 > 0) inFlight2--;
+    const after: 1 | 2 | null = inFlight2 > 0 ? 2 : inFlight1 > 0 ? 1 : null;
+    if (judging !== after) {
+      judging = after;
+      updateDspaWidget(ctx);
+    }
+  };
 }
 
 /** Record one auto-allowed operation. A model change resets the counters;
@@ -146,7 +180,10 @@ export function setDspaJudging(stage: 1 | 2 | null, ctx: ExtensionContext): void
  *  it counts, but it never switches the stats to a fake model and so never
  *  wipes the counters of the judge that is actually running. */
 export function recordDspaAutoAllowed(m: string | null, target: string): void {
-  if (m !== null && model !== m) switchModel(m);
+  if (m !== null && model !== m) {
+    if (model === null) model = m;
+    else switchModel(m);
+  }
   autoAllowed++;
   // Flatten newlines: the widget line array is one element per screen row;
   // an embedded \n makes the terminal wrap mid-row and desyncs the TUI diff.

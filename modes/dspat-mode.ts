@@ -71,6 +71,7 @@ export function getDspatJudgingStage(): 1 | 2 | null {
 
 export function setDspatActive(value: boolean): void {
   dspatActive = value;
+  if (!value) resetStats();
 }
 
 /** Full session reset (mode + stats) — called on session_shutdown. */

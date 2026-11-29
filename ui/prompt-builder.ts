@@ -276,9 +276,9 @@ function truncateLongCommand(command: string): string {
 
   const skipped = lines.length - HEAD_LINES - TAIL_LINES;
   return [
-    lines.slice(0, HEAD_LINES),
+    ...lines.slice(0, HEAD_LINES),
     `  ... (+${skipped} more lines)`,
-    lines.slice(-TAIL_LINES),
+    ...lines.slice(-TAIL_LINES),
   ].join("\n");
 }
 

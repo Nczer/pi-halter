@@ -180,11 +180,13 @@ export default async function halterExtension(pi: ExtensionAPI) {
         case "on":
         case "enable":
           writeJudgeSettings({ enabled: true });
+          updateStatus(ctx);
           show();
           return;
         case "off":
         case "disable":
           writeJudgeSettings({ enabled: false });
+          updateStatus(ctx);
           show();
           return;
         case "model":
@@ -201,6 +203,7 @@ export default async function halterExtension(pi: ExtensionAPI) {
             }
             writeJudgeSettings({ provider: value.slice(0, slash), model: value.slice(slash + 1) });
           }
+          updateStatus(ctx);
           show();
           return;
         case "thinking": {
@@ -209,6 +212,7 @@ export default async function halterExtension(pi: ExtensionAPI) {
             return;
           }
           writeJudgeSettings({ thinking: value.toLowerCase() as JudgeSettings["thinking"] });
+          updateStatus(ctx);
           show();
           return;
         }
@@ -220,6 +224,7 @@ export default async function halterExtension(pi: ExtensionAPI) {
             return;
           }
           writeJudgeSettings({ timeoutMs: rounded });
+          updateStatus(ctx);
           show();
           return;
         }

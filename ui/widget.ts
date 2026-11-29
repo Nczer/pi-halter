@@ -76,7 +76,7 @@ export function renderRulesLine(
   }
   // Even one segment overflows — return it anyway; the caller's final
   // truncateToWidth applies.
-  return theme.fg("muted", "· ") + styled[0] + theme.fg("dim", ` · …+${n - 1}`);
+  return theme.fg("muted", "· ") + styled[0] + (n > 1 ? theme.fg("dim", ` · …+${n - 1}`) : "");
 }
 
 /** Plain item list capped at `cap` with a `…+N` tail. */
@@ -137,6 +137,7 @@ const STATUS_BUDGET = 120; // visible chars, terminal-independent
 let legacyWidgetsCleared = false;
 
 export function updateStatus(ctx: ExtensionContext): void {
+  if (!ctx.hasUI) return;
   const theme = ctx.ui.theme;
   const bashItems = [...store.listAllowedBash()];
   const readPathItems = filterSubPaths([...store.listAllowedReadPaths()]);
