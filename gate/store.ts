@@ -1,3 +1,4 @@
+import path from "node:path";
 import { PROMPT_WARNING_THRESHOLD, ABORT_REMEMBER_MS } from "../config";
 import { isPositionalRef, under, isUnresolvedPath } from "../analysis/path-util";
 import { resolvePathReal } from "../analysis/path-analysis";
@@ -202,7 +203,9 @@ export function createStore(nowFn = Date.now): Store {
     now() { return nowFn(); },
     hasAllowedBash(s) { return bashSigs.has(s); },
     hasAllowedBashCwd(s, cwd) {
-      return bashSigCwds.get(s)?.has(cwd) === true;
+      const set = bashSigCwds.get(s);
+      if (!set) return false;
+      return set.has(cwd) || set.has(canonStorePath(cwd));
     },
     hasAllowedBashPrefix(s) {
       for (const allowed of bashSigs) {
@@ -279,7 +282,10 @@ export function createStore(nowFn = Date.now): Store {
       // false resolution — under-flagging). Refuse the record; the token
       // keeps its sentinel and keeps prompting.
       if (isPositionalRef(token)) return;
-      const deduped = [...new Set(dirs)];
+      const valid = dirs
+        .map((d) => (d && !d.startsWith("<") ? path.normalize(d) : ""))
+        .filter((d) => d !== "" && d !== "/" && canonStorePath(d) !== "/");
+      const deduped = [...new Set(valid)];
       if (deduped.length > 0) confirmedResolutions.set(token, deduped);
     },
     isInsideAllowedDir(resolved, kind) {
@@ -301,8 +307,9 @@ export function createStore(nowFn = Date.now): Store {
     addAllowed(rules) {
       rules.bashSigs?.forEach(s => bashSigs.add(s));
       rules.bashSigCwds?.forEach(({ sig, cwd }) => {
+        const ccwd = canonStorePath(cwd);
         const set = bashSigCwds.get(sig);
-        if (set) set.add(cwd); else bashSigCwds.set(sig, new Set([cwd]));
+        if (set) set.add(ccwd); else bashSigCwds.set(sig, new Set([ccwd]));
       });
       // A clicked grant is operator-owned: if it covers a dir the intent pass
       // had learned, /halter-forget must no longer be able to drop it.
@@ -316,16 +323,23 @@ export function createStore(nowFn = Date.now): Store {
       // intended caller filters root already (RuleGenerator.withoutRoot,
       // prompt-builder's resolverDirs); the store refuses it so no future caller
       // has to remember.
-      rules.readDirs?.forEach(d => {
-        if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") return;
+      rules.readDirs?.forEach(raw => {
+        if (!raw || raw.startsWith("<")) return;
+        const d = path.normalize(raw);
+        if (d === "/" || canonStorePath(d) === "/") return;
         readDirs.add(d);
         learnedReadDirs.delete(d);
+        learnedReadDirs.delete(canonStorePath(d));
       });
       // A granted WRITE directory: the same guard, for the same reason (a root
       // write grant arrives the same way when an outside-dir resolution degrades).
-      rules.writeDirs?.forEach(d => {
-        if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") return;
+      rules.writeDirs?.forEach(raw => {
+        if (!raw || raw.startsWith("<")) return;
+        const d = path.normalize(raw);
+        if (d === "/" || canonStorePath(d) === "/") return;
         writeDirs.add(d);
+        learnedReadDirs.delete(d);
+        learnedReadDirs.delete(canonStorePath(d));
       });
       rules.readPaths?.forEach(p => readPaths.add(p));
       rules.writePaths?.forEach(p => writePaths.add(p));

@@ -525,11 +525,17 @@ function hasEgressRoutingOverride(cmd: "curl" | "wget", args: string[]): boolean
  *  remote. Words come from the quote-aware tokenizer: a whitespace split made
  *  `-H 'content-type: application/json'` name the bare target `application/json`
  *  (3 of the 10 egress stops in the 2026-10-18 ledger replay). */
+/** Normalize a command word: unquote, strip leading backslashes (\ssh), take basename (/usr/bin/ssh -> ssh), lowercase. */
+function normalizeCmdName(raw: string): string {
+  const unq = cleanToken(raw).replace(/^\\+/, "");
+  if (!unq) return "";
+  return path.basename(unq).toLowerCase();
+}
+
 function stageEgress(stage: string): { token: string; kind: EgressKind } | null {
   const oper = operativeWords(tokenizeSegment(stage));
-  // cleanToken: `"ssh" host` is ssh to the shell (git subcommand resolution is
-  // quote-aware in gitNetworkSubcommand).
-  const first = cleanToken(oper[0] ?? "").toLowerCase();
+  // normalizeCmdName: `"ssh"`, `\ssh`, `/usr/bin/ssh` are all `ssh` to the shell.
+  const first = normalizeCmdName(oper[0] ?? "");
   if (!first) return null;
   if (isPkgRunForm(first, oper)) return null; // D8 run forms — judged on their own rules
   const sub = gitNetworkSubcommand(oper);
@@ -565,7 +571,7 @@ function segmentEgress(seg: string): { token: string; kind: EgressKind } | null 
 function segmentHasUnknownCommand(seg: string): boolean {
   for (const stage of splitOnPipe(seg)) {
     const oper = operativeWords(tokenizeSegment(stage));
-    const first = cleanToken(oper[0] ?? "").toLowerCase();
+    const first = normalizeCmdName(oper[0] ?? "");
     if (!first) continue;
     if (isAllowedCommand(first) || NETWORK_COMMANDS.has(first)) continue;
     if (ENUMERATED_NETWORK_COMMANDS.has(first)) continue;
@@ -672,7 +678,7 @@ function isLoopbackEgress(command: string, segments: string[]): boolean {
   for (const seg of segments) {
     for (const stage of splitOnPipe(seg)) {
       const oper = operativeWords(tokenizeSegment(stage));
-      const first = cleanToken(oper[0] ?? "").toLowerCase();
+      const first = normalizeCmdName(oper[0] ?? "");
       if (!first) continue;
       if (isPkgRunForm(first, oper)) continue;
       if (gitNetworkSubcommand(oper)) return false;
@@ -751,7 +757,7 @@ function destinationHosts(command: string, segments: string[]): string[] | null 
   for (const seg of segments) {
     for (const stage of splitOnPipe(seg)) {
       const oper = operativeWords(tokenizeSegment(stage));
-      const first = cleanToken(oper[0] ?? "").toLowerCase();
+      const first = normalizeCmdName(oper[0] ?? "");
       if (!first || !LOOPBACK_EGRESS_CMDS.has(first)) continue;
       const cmd = first as "curl" | "wget";
       const segArgs = oper.slice(1);
@@ -786,6 +792,18 @@ function destinationHosts(command: string, segments: string[]): string[] | null 
         // names like `nas`), host:port/userinfo, opaque schemes, and dotted hosts.
         // Variable-prefixed paths like `$B/notes` (where `B=http://127.0.0.1:…`
         // was already extracted from the command) are left to the URL scan above.
+        // Fail closed on un-assigned dynamic/substitution operands (e.g., `curl http://127.0.0.1/ "$EXTERNAL_URL"`
+        // or `curl http://127.0.0.1/ $(cat url)`). Allow `$VAR/...` only when `VAR=` is explicitly assigned
+        // in the same command (so `B=http://127.0.0.1:8080; curl $B/notes` still passes via the URL scan).
+        if (/[`]|\$\(/.test(t)) return null;
+        if (t.includes("$")) {
+          const varMatches = [...t.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)];
+          if (varMatches.length === 0) return null;
+          for (const vm of varMatches) {
+            const vname = vm[1] ?? vm[2];
+            if (!new RegExp(`(?:^|[;&|\\s])${vname}=`).test(command)) return null;
+          }
+        }
         const isBareSingleLabelHost =
           /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(t) && t.toLowerCase() !== "localhost";
         if (HOSTISH_RE.test(t) || OPAQUE_SCHEME_RE.test(t) || BARE_DOTTED_HOST_RE.test(t) || isBareSingleLabelHost) {
@@ -1196,7 +1214,8 @@ export async function checkDspaGate(
   const hasRm = analysis.segments.some(isRmSegment);
   if (hasRm) {
     // rm carve-out: bounded, explicit targets only (see header).
-    const rm = checkRmTargets(analysis.segments, pd.cwd, isInsideManualBar, analysis.effectiveCwds);
+    const isInsideWriteBar = (p: string) => isUnderCwd(p, pd.cwd) || insideManualWriteBar(store, p, pd.cwd);
+    const rm = checkRmTargets(analysis.segments, pd.cwd, isInsideManualBar, analysis.effectiveCwds, isInsideWriteBar);
     if (rm.reason) return { ok: false, stopClass: "delete-scale", reason: rm.reason, advisory: true };
     outsideExempt = rm.exempt;
     // Non-rm dangerous reasons still stop the auto-allow: the carve-out
@@ -1524,12 +1543,22 @@ export async function checkDspaGate(
     const underUnknownBase =
       redirectTargets.some((r) => !r.startsWith("/") && !r.startsWith("~")) ||
       (analysis.writePaths ?? []).some((w) => isUnresolvedMarker(w));
+    const matchesToken = (haystack: string): boolean => {
+      if (haystack === t) return true;
+      if (/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(t)) {
+        const idx = haystack.indexOf(t);
+        if (idx === -1) return false;
+        const next = haystack[idx + t.length];
+        return !next || !/[A-Za-z0-9_]/.test(next);
+      }
+      return haystack.includes(t);
+    };
     const isWrite =
       (analysis.writePaths ?? []).some(
-        (w) => (marker !== null && w.includes(marker)) || w.includes(t),
+        (w) => (marker !== null && w.includes(marker)) || matchesToken(w),
       ) ||
       redirectTargets.some(
-        (r) => r.includes(t) || (marker !== null && r.includes(marker)),
+        (r) => matchesToken(r) || (marker !== null && r.includes(marker)),
       ) ||
       ((t === UNKNOWN_CWD_MARKER || t.startsWith(`${UNKNOWN_CWD_MARKER}/`)) && underUnknownBase);
     return {
@@ -1560,6 +1589,7 @@ export async function checkDspaGate(
     if (operandWriteOutside) return {};
     return { misses: all };
   };
+  const unresolvedStops: Array<{ reason: string; fact: MissFact }> = [];
   for (const p of outside) {
     if (!p.startsWith(OPAQUE_VAR_DIR) && !p.startsWith(UNKNOWN_CWD_MARKER)) {
       // Its marker twin is in the outside set → the sentinel pass handles
@@ -1577,16 +1607,19 @@ export async function checkDspaGate(
       resolvedOutside.push(...r.paths);
       if (r.confirmedToken) confirmedOutside.push({ token: r.confirmedToken, dirs: r.paths });
     } else if (r.kind === "stop") {
-      return {
-        ok: false,
-        stopClass: "outside-base",
-        reason: r.reason,
-        advisory: true,
-        ...withMisses([unresolvedFact(token, p)]),
-        ...(writeOutside.length > 0 ? { writeOutside } : {}),
-      };
+      unresolvedStops.push({ reason: r.reason, fact: unresolvedFact(token, p) });
     }
     // inside → drop
+  }
+  if (unresolvedStops.length > 0) {
+    return {
+      ok: false,
+      stopClass: "outside-base",
+      reason: unresolvedStops[0].reason,
+      advisory: true,
+      ...withMisses(unresolvedStops.map((s) => s.fact)),
+      ...(writeOutside.length > 0 ? { writeOutside } : {}),
+    };
   }
   // Opaque refs re-resolved under the floor's (manual) bar — defensive twin
   // of the analysis-layer resolution above: a value the bar allows (e.g.
@@ -1775,6 +1808,7 @@ function checkRmTargets(
   cwd: string,
   isInsideBase: (p: string) => boolean,
   effectiveCwds?: Array<string | null>,
+  isInsideWriteBar: (p: string) => boolean = isInsideBase,
 ): { reason: string | null; exempt: Set<string> } {
   // ORDER matters for the carve-out (create-THEN-delete): a self-write
   // counts only for rm targets in LATER segments, and a write is "cleaned"
@@ -1795,7 +1829,7 @@ function checkRmTargets(
     // Create-then-delete exemption only applies to paths that are in-base or
     // did not already exist on disk — overwriting a pre-existing out-of-base
     // file and rm-ing it destroys pre-existing data.
-    if (isInsideBase(resolved) || !fs.existsSync(resolved)) {
+    if (isInsideWriteBar(resolved) || !fs.existsSync(resolved)) {
       writtenBefore.add(resolved);
     }
   };

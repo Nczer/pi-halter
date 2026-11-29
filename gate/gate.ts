@@ -89,10 +89,16 @@ export async function gate(
   if (decision.kind === "prompt" && isDspaActive() && ctx.hasUI) {
     try {
       const { autoAllowed, fallthrough } = await tryDspaAutoAllow(request, decision, ctx, store);
-      if (autoAllowed) return;
+      if (autoAllowed && isDspaActive()) return;
       dspaFallthrough = fallthrough;
-    } catch {
-      /* fall through to the normal prompt */
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      dspaFallthrough = {
+        gate: { ok: true },
+        verdict: null,
+        stage: null,
+        note: `dspa internal error: ${detail.slice(0, 160)}`,
+      };
     }
   }
 

@@ -19,7 +19,8 @@
  * early returns below rather than assumed away.
  */
 import path from "node:path";
-import { under } from "../analysis/path-util";
+import { isUnresolvedPath, under } from "../analysis/path-util";
+import { resolvePathReal } from "../analysis/path-analysis";
 import { isAccreditableCredentialPath, type CredentialFindings } from "../analysis/credentials";
 import type { PromptData } from "../decide/types";
 import type { Store } from "./store";
@@ -78,7 +79,11 @@ export function credentialAccreditation(
     // V-c / G1: one name-shaped path (a store, a standalone keyfile, an env
     // file) keeps the whole stop absolute — an accreditation is not a keyring.
     if (!isAccreditableCredentialPath(f.path)) return NO_GRANT;
-    if (written.some((w) => !w.startsWith("/") || w === f.path || under(w, f.path) || under(f.path, w))) return NO_GRANT;
+    if (written.some((w) => {
+      if (!w.startsWith("/") || isUnresolvedPath(w)) return true;
+      const rw = resolvePathReal(w, "/");
+      return rw === f.path || under(rw, f.path) || under(f.path, rw);
+    })) return NO_GRANT;
     if (!store.isInsideAccreditedDir(f.path)) pending.push(f.path);
   }
 

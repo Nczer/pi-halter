@@ -347,7 +347,10 @@ export async function handleFile(
   // never shown in the human prompt. write: full new content; edit: the
   // newText blocks (what lands in the file), joined with an ellipsis line.
   let content: string | undefined;
-  if (toolName === "write" && typeof input.content === "string") {
+  if (toolName === "write") {
+    if (typeof input.content !== "string") {
+      return { block: true, reason: "[Permission Policy] Blocked: malformed write tool call (missing or non-string content)" };
+    }
     content = input.content;
   } else if (toolName === "edit" && edits && edits.length > 0) {
     content = edits.map((e) => e.newText).join("\n…\n");
@@ -366,7 +369,7 @@ export async function handleFile(
   // guard (an analysis crash must yield a block decision, not an exception).
   const decision = await gateDecide(request, store, ctx);
 
-  if (toolName === "edit" && edits && (decision.kind === "prompt" || dspaWriteProbeActive(ctx))) {
+  if (toolName === "edit" && edits && (decision.kind === "prompt" || (decision.kind === "auto-allow" && dspaWriteProbeActive(ctx)))) {
     // Pre-validation (for PROMPT decisions and D3 write-probe conversions): an
     // edit whose oldText can't match is guaranteed to fail — prompting the user
     // for it is pure noise. Pass it through so the agent gets the normal tool
