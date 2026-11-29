@@ -30,7 +30,7 @@ import { resolvePathReal } from "../analysis/path-analysis";
 import {judge, JUDGE_STAGE2_SYSTEM_PROMPT, readJudgeSettings, resolveJudgeModel, resolveJudgeAuth, judgeAttributionHeaders, judgeRequestModel, judgeSessionId, JudgeStreamFn, JudgeResult, JudgeSettings, JudgeFailReason} from "./judge";
 import type {JudgmentBashInput, JudgmentInput, JudgmentScript} from "./packet";
 import { buildSessionContext } from "./session-context";
-import { isDspaActive, setDspaJudging } from "../modes/dspa-mode";
+import { isDspaActive, beginDspaJudging } from "../modes/dspa-mode";
 import { isDspatActive, setDspatJudging } from "../modes/dspat-mode";
 import { logJudgeInfra, logJudgeScript } from "../gate/decision-log";
 import { scriptVerdictGet, scriptVerdictKey, scriptVerdictSet } from "./script-verdicts";
@@ -247,6 +247,7 @@ async function runJudgeStage(
   // Regime tag for the on-by-default judge ledger (infra lines).
   const logMode: "dspa" | "dspat" | "manual" = dspaMode ? "dspa" : dspatMode ? "dspat" : "manual";
   let widgetShown = false;
+  let releaseDspaJudging: (() => void) | null = null;
   try {
     const settings = deps.settings ?? readJudgeSettings();
     if (!settings.enabled) return { verdict: null }; // off = the user's choice, stays silent
@@ -285,7 +286,7 @@ async function runJudgeStage(
     }
 
     try {
-      if (dspaMode) setDspaJudging(stage as 1 | 2, ctx);
+      if (dspaMode) releaseDspaJudging = beginDspaJudging(stage as 1 | 2, ctx);
       else if (dspatMode) setDspatJudging(stage, ctx);
       else {
         ctx.ui.setWidget("judge", (_tui, theme) => ({
@@ -359,7 +360,7 @@ async function runJudgeStage(
     return { verdict: null, failReason: "call-failed" };
   } finally {
     try {
-      if (dspaMode) setDspaJudging(null, ctx);
+      if (releaseDspaJudging) releaseDspaJudging();
       else if (dspatMode) setDspatJudging(null, ctx);
       else if (widgetShown) ctx.ui.setWidget("judge", undefined);
     } catch {

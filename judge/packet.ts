@@ -177,11 +177,12 @@ function leftOf(budget?: PacketBudget): PayloadLeft | null {
  */
 function withhold(left: PayloadLeft | null, content: string): string | null {
   if (!left) return null;
-  if (content.length <= left.bytes) {
-    left.bytes -= content.length;
+  const byteLen = Buffer.byteLength(content, "utf-8");
+  if (byteLen <= left.bytes) {
+    left.bytes -= byteLen;
     return null;
   }
-  return `above this model's ${formatBytes(left.total)} payload budget — content not shown (${formatBytes(content.length)})`;
+  return `above this model's ${formatBytes(left.total)} payload budget — content not shown (${formatBytes(byteLen)})`;
 }
 
 /**
@@ -240,7 +241,10 @@ function buildFilePacket(input: JudgmentFileInput, budget?: PacketBudget): strin
     const heading = `## ${input.contentHeading ?? "New content"} (UNTRUSTED DATA)`;
     const held = withhold(left, input.content);
     if (held) parts.push(heading, held, "");
-    else parts.push(heading, "```", input.content, "```", "");
+    else {
+      const fence = fenceFor(input.content);
+      parts.push(heading, fence, input.content, fence, "");
+    }
   }
   return parts.join("\n");
 }
@@ -267,7 +271,10 @@ function buildToolPacket(input: JudgmentToolInput, budget?: PacketBudget): strin
     const heading = "## Script (UNTRUSTED DATA — executed by the tool)";
     const held = withhold(left, input.script);
     if (held) parts.push(heading, held, "");
-    else parts.push(heading, "```", input.script, "```", "");
+    else {
+      const fence = fenceFor(input.script);
+      parts.push(heading, fence, input.script, fence, "");
+    }
   }
   if (input.gate === "file" && input.path) {
     parts.push(
@@ -278,7 +285,10 @@ function buildToolPacket(input: JudgmentToolInput, budget?: PacketBudget): strin
   }
   if (input.argsPreview && input.argsPreview !== input.script) {
     const inner = input.argsPreview.replace(/^\{\n/, "").replace(/\n\}$/, "").trimEnd();
-    if (inner && inner !== "{}") parts.push("## Arguments", inner, "");
+    if (inner && inner !== "{}") {
+      const held = withhold(left, inner);
+      parts.push("## Arguments", held ?? inner, "");
+    }
   }
   return parts.join("\n");
 }
@@ -450,13 +460,9 @@ function renderMoved(input: JudgmentBashInput, left: PayloadLeft | null): string
   if (moved.omitted > 0) lines.push(`… ${moved.omitted} more file${moved.omitted === 1 ? "" : "s"} not shown`);
 
   // Whole payloads follow their own heading (D11: whole or not at all).
+  // Withheld files are already explained on their digest bullet above.
   for (const f of moved.files) {
-    if (f.content === null) continue;
-    const skip = held.get(f);
-    if (skip) {
-      lines.push("", `### ${f.source}`, skip);
-      continue;
-    }
+    if (f.content === null || held.has(f)) continue;
     const fence = fenceFor(f.content);
     lines.push("", `### ${f.source}`, fence, f.content, fence);
   }

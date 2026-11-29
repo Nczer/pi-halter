@@ -63,14 +63,21 @@ export function scriptVerdictGet(key: string): JudgeResult | undefined {
   // Refresh LRU position.
   cache.delete(key);
   cache.set(key, hit);
-  return { ...hit, cached: true };
+  return {
+    ...hit,
+    ...(hit.paths ? { paths: [...hit.paths] } : {}),
+    ...(hit.writes ? { writes: [...hit.writes] } : {}),
+    cached: true,
+  };
 }
 
 /** Store a verdict. Only a complete one: a no-explanation defer is a failure
  *  (or the judge being off), and the next run must get a real call. */
 export function scriptVerdictSet(key: string, result: JudgeResult): void {
   if (!result.explanation || result.failReason) return;
-  if (cache.size >= MAX) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }

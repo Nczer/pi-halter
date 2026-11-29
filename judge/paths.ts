@@ -1,3 +1,4 @@
+import os from "node:os";
 /**
  * judge-paths.ts — D13 (docs/dspa-redesign.md): the stage-2 judge's path
  * report, cross-checked against what the deterministic floor saw.
@@ -289,7 +290,8 @@ export function judgePathReport(
   writes?: string[],
 ): JudgePathReport {
   const paths = sanitizeJudgePaths(reported, floor.cwd, floor.cwdBases);
-  if (paths.length === 0) return {};
+  const preJudgeWrites = sanitizeJudgePaths(writes, floor.cwd, floor.cwdBases);
+  if (paths.length === 0 && preJudgeWrites.length === 0) return {};
   // A folderless report on a command that visited more than one folder is a
   // join we made, not a path the judge gave.
   const joinCount = 1 + new Set((floor.cwdBases ?? []).filter((b) => b !== floor.cwd)).size;
@@ -345,8 +347,16 @@ export function judgePathReport(
   // mint it. Measured on the 26 contextMiss entries of the 2026-10-31 window: 7
   // carried their text in the command (a payload's `'/mnt/Ndr/Download/…jpg'`
   // string, the base a `cd` set), and each blamed the judge for a floor gap.
-  const namedInCommand = (p: string): boolean =>
-    floor.commandText !== undefined && floor.commandText.includes(p);
+  const homeDir = os.homedir();
+  const namedInCommand = (p: string): boolean => {
+    if (floor.commandText === undefined) return false;
+    if (floor.commandText.includes(p)) return true;
+    if (p.startsWith(homeDir + "/")) {
+      const tildeForm = "~/" + p.slice(homeDir.length + 1);
+      if (floor.commandText.includes(tildeForm)) return true;
+    }
+    return false;
+  };
   const contextMisses =
     floorConcrete.length === 0
       ? []
@@ -386,12 +396,12 @@ export function judgePathReport(
   if (writes !== undefined || floor.floorWritePaths?.length) {
     const cwdAbs = toAbs(floor.cwd, floor.cwd);
     const floorWrites = (floor.floorWritePaths ?? []).filter((p) => !isUnresolvedPath(p));
-    const judgeWrites = sanitizeJudgePaths(writes, floor.cwd, floor.cwdBases);
+    const judgeWrites = preJudgeWrites;
     const roleFloorMisses: string[] = [];
-    for (const p of paths) {
-      if (under(p, cwdAbs) || isCovered(p, misses)) continue;
-      if (judgeWrites.length > 0 && isCovered(p, judgeWrites) && !isCovered(p, floorWrites)) {
-        roleFloorMisses.push(p);
+    for (const w of judgeWrites) {
+      if (under(w, cwdAbs) || misses.some((m) => under(w, m))) continue;
+      if (!isCovered(w, floorWrites)) {
+        roleFloorMisses.push(w);
       }
     }
     const roleJudgeMisses = floorWrites.filter(
@@ -429,7 +439,7 @@ export function judgePathLogFields(
   roleJudgeMisses?: string[];
   relativeReports?: string[];
 } {
-  if (pd.type !== "bash" || !reported?.length || !pd.analysis) return {};
+  if (pd.type !== "bash" || (!reported?.length && !writes?.length) || !pd.analysis) return {};
   const analysis = pd.analysis;
   // Confirmed dirs are the floor's own (deterministic) knowledge — the
   // analysis layer already resolved them into analysis.paths, but the

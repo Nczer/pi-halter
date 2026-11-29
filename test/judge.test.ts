@@ -1359,16 +1359,17 @@ describe("judge prompt — tool-call discipline (2026-10-04 ledger: 3 of 7 stage
     expect(JUDGE_SYSTEM_PROMPT).toContain("a URL is a name, not evidence of what it serves");
   });
 
-  it("stage 2: session-context paths are not paths of the operation", () => {
+  it("stage 2: session-context paths are not paths of the operation (unified KV-cache prompt)", () => {
     expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain("are NOT paths of this operation");
-    expect(JUDGE_SYSTEM_PROMPT).not.toContain("are NOT paths of this operation");
+    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toBe(JUDGE_SYSTEM_PROMPT);
+    expect(JUDGE_SYSTEM_PROMPT).toContain("When a ## Session context section is present");
   });
 });
 
 describe("D13 — stage-2 path report", () => {
-  it("stage 2 asks for paths; stage 1 does not (its prompt is eval-locked)", () => {
+  it("unified system prompt scopes path reporting to the intent review pass for KV-cache sharing", () => {
     expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain("report `paths`");
-    expect(JUDGE_SYSTEM_PROMPT).not.toContain("report `paths`");
+    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toBe(JUDGE_SYSTEM_PROMPT);
   });
 
   it("parses a paths array (strings only, trimmed, non-empty kept)", async () => {
@@ -1404,19 +1405,17 @@ describe("D13 — stage-2 path report", () => {
     expect(r2.approve).toBe("approve");
   });
 
-  it("D19: stage 2 also asks for writes; stage 1 does not", () => {
-    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain("report `writes`");
-    expect(JUDGE_SYSTEM_PROMPT).not.toContain("report `writes`");
+  it("D19: unified prompt asks for writes when Session context is present", () => {
+    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain("`writes`");
+    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toBe(JUDGE_SYSTEM_PROMPT);
   });
 
-  // docs/dspa-credential-vouch.md: the accreditation gets an exception clause in
-  // the stage-2 text only. Stage 1 is skipped for this class (the skip itself
-  // lives in gate/fallthrough.ts), and its text is the eval-scored one (D23) —
-  // stage 2 embeds stage 1 verbatim, so that containment is the byte-lock.
-  it("the credential accreditation clause is stage-2 only", () => {
+  // docs/dspa-credential-vouch.md: scoped to Session context inside the unified
+  // prompt so Stage 1 -> Stage 2 shares 100% of the base KV-cache prefix.
+  it("the credential accreditation clause is scoped to Session context in the unified prompt", () => {
     expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain("accredited for credential reads");
-    expect(JUDGE_SYSTEM_PROMPT).not.toContain("accredited");
-    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toContain(JUDGE_SYSTEM_PROMPT);
+    expect(JUDGE_SYSTEM_PROMPT).toContain("unless explicitly accredited in Session context");
+    expect(JUDGE_STAGE2_SYSTEM_PROMPT).toBe(JUDGE_SYSTEM_PROMPT);
   });
 
   it("D19: parses a writes array (strings only, trimmed, non-empty kept)", async () => {
