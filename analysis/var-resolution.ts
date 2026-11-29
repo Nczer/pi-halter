@@ -69,11 +69,17 @@ export interface UnresolvedRef {
   reason: "var" | "base";
   /** Marker path pushed into the command's path set (forces approval). */
   marker: string;
+  /** The token came from a WRITE operand position: its marker names a place the
+   *  command writes, and the floor must judge it as a write (see OpaqueRef). */
+  write?: boolean;
 }
 
 export interface OpaqueResolution {
   /** Concrete paths that resolved OUTSIDE (real, resolved). */
   paths: string[];
+  /** The subset of `paths` a WRITE-operand ref resolved to: the write bar, and
+   *  the floor's D-g rule for a concrete out-of-bar write, see them there. */
+  writePaths: string[];
   /** References that stayed unbound (their markers join the path set). */
   unresolved: UnresolvedRef[];
 }
@@ -546,6 +552,7 @@ export function resolveOpaqueRefs(
   unsets: string[],
 ): OpaqueResolution {
   const paths = new Set<string>();
+  const writePaths = new Set<string>();
   const unresolved: UnresolvedRef[] = [];
   // Static $HOME, disabled when the command reassigns HOME where the resolver
   // cannot see it (env prefix / `unset`). Token-scan only: a standalone
@@ -560,7 +567,10 @@ export function resolveOpaqueRefs(
   const seenTokens = new Set<string>();
   for (const ref of refs) {
     const r = resolveOneRef(ref, segments, effectiveCwds, assignments, sessionCwd, isInside, homeStatic);
-    if (r.kind === "outside") for (const p of r.paths) paths.add(p);
+    if (r.kind === "outside") for (const p of r.paths) {
+      paths.add(p);
+      if (ref.write) writePaths.add(p);
+    }
     else if (r.kind === "sentinel") {
       if (seenTokens.has(ref.raw)) continue;
       seenTokens.add(ref.raw);
@@ -570,8 +580,9 @@ export function resolveOpaqueRefs(
         marker: r.reason === "base"
           ? UNKNOWN_CWD_MARKER
           : path.join(OPAQUE_VAR_DIR, ref.raw),
+        ...(ref.write ? { write: true } : {}),
       });
     }
   }
-  return { paths: [...paths], unresolved };
+  return { paths: [...paths], writePaths: [...writePaths], unresolved };
 }

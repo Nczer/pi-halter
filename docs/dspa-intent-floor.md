@@ -157,6 +157,26 @@ Two anchor rules followed from that, both Darwin-driven and both found by test:
   and `unresolvedFact` gives the token role `write` — which §4.1 refuses to
   judge. `echo hi > $OUT` is a stop before and after; what changed is that the
   reason is now the honest one (§4.1, not "the report did not name it").
+- **…or from the operand POSITION on a token that names no location at all.**
+  `isPathCandidate` accepts a word only when it starts with `/`, `./`, `~` or
+  carries `..`, so a var-initial destination (`"$D/$n"`) is minted as an opaque
+  ref and nothing else: no location, therefore no `allWrites` entry, therefore no
+  `writePaths` entry — and 4.14.0's promise that "the role comes from the parse"
+  held only for the spelling with a static prefix. Measured before the fix: `ln -s src
+  "$D/$n"` reported a READ miss (an in-bar resolver answer could answer it, and
+  `learnedReadGrants` would learn a read grant from it), and `ln -s src
+  "$D/link.txt"`, whose `$D` the command assigns, reported a READ outside-path —
+  a concrete out-of-bar WRITE that D-g never lets a grant clear.
+  `OpaqueRef.write` is set where the parser already knows — the write-operand
+  index table, `sort -o/--output`, a write redirect — and travels through
+  `resolveOpaqueRefs`: a BOUND ref pushes its concrete location into `writePaths`
+  (the write bar and D-g read it there), an UNBOUND one carries the flag on
+  `prompt.unresolved`, which `unresolvedFact` turns into role `write`. The marker
+  stays out of `writePaths` on purpose: the write bar cannot judge an unknown
+  place, and §4.1's veto over unanchored misses is what holds it. Both spellings
+  of `ln -s` now stop as `write destination unanchored (…)`; the bound one stops
+  as `… ; writes …` with no misses. `cat $F` keeps the read sentence — the
+  position decides, never the token's shape.
 
 **§4.2 amendment (3.53.0, round-7 ledger audit) — a folderless report word
 joins every folder the command visited, and the two bars read that join in

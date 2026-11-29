@@ -679,6 +679,12 @@ export interface OpaqueRef {
   /** kind "loopList": the literal value of each expansion (in-list word;
    *  for the embedded form, the word substituted into the token). */
   words?: string[];
+  /** The token sits in a WRITE operand position (`ln -s src $DST`, `sort -o $F`,
+   *  `> $OUT`). A var-initial word has no static prefix, so the parse records no
+   *  location for it and the write never reaches `writePaths`; this flag is what
+   *  keeps the destination's WRITE role alive through the resolver (otherwise
+   *  `ln -s src "$D/$n"` reaches the floor as a plain read miss). */
+  write?: boolean;
 }
 
 /**
@@ -2676,7 +2682,13 @@ export async function parseCommand(
           const ref = hasExpansion
             ? opaqueRef(cmdNode, arg, cwd, segMap.get(cmdNode.id) ?? -1, segments)
             : null;
-          if (ref) opaque.push(ref);
+          if (ref) {
+            // G3: an opaque token in a write-operand slot carries the role the
+            // location it will resolve to (or the sentinel marker standing for
+            // it) otherwise loses.
+            if (writeIdx.has(ai)) ref.write = true;
+            opaque.push(ref);
+          }
 
           // A QUOTED command substitution (`"$(cat /tmp/list.txt)"`) is one
           // opaque token to the resolver, but the substitution itself RUNS:
@@ -2731,8 +2743,10 @@ export async function parseCommand(
             const ref = hasExpansion
               ? opaqueRef(cmdNode, target, cwd, segMap.get(cmdNode.id) ?? -1, segments)
               : null;
-            if (ref) opaque.push(ref);
-            else {
+            if (ref) {
+              ref.write = true; // -o/--output is a write by definition
+              opaque.push(ref);
+            } else {
               mintArgWord(words, target, targetNode, hasExpansion, true); // -o/--output is a write by definition
             }
           }
@@ -2887,7 +2901,10 @@ export async function parseCommand(
           } else if (hasExpansion) {
             // `> $X` — write destination only knowable at runtime → opaque ref.
             const ref = opaqueRef(node, p, cwd, segMap.get(node.id) ?? -1, segments);
-            if (ref) opaque.push(ref);
+            if (ref) {
+              if (writesHere) ref.write = true;
+              opaque.push(ref);
+            }
           }
         }
       }

@@ -143,7 +143,11 @@ describe("D7: resolve-then-gate for unbound paths (2026-08-24 log)", () => {
   it("unassigned var is a gate stop (Q1 — 2026-08-25 audit); judged only as a typed miss, see test/intent-floor.test.ts", async () => {
     const r = await checkDspaGate(bashPd('mkdir -p "$FOO"'), store);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.reason).toContain("runtime location unresolvable");
+    // `mkdir` writes every location operand (analysis/write-roles.ts), so an
+    // unbound operand states an unanchored WRITE, not a bare location question:
+    // the role travelled with the token through the resolver, it is never
+    // inferred from the wording.
+    if (!r.ok) expect(r.reason).toContain("write destination unanchored");
     if (!r.ok) expect(r.reason).toContain("$FOO");
   });
 
@@ -152,15 +156,16 @@ describe("D7: resolve-then-gate for unbound paths (2026-08-24 log)", () => {
     // the floor knows the `$n`-derived target is a WRITE — and the reason says
     // what the floor forbids (§4.1: an unnameable location is in no write bar,
     // so intent can carry the why but never the where) instead of reporting a
-    // parse limitation. `mkdir` is in no such table, so it stays a location
-    // question: the role comes from the parse, never from the wording.
+    // parse limitation. `cat` puts the same token in a READ slot, so there the
+    // stop stays the location question it always was: the role comes from the
+    // parse, never from the wording.
     const w = await checkDspaGate(bashPd('ln -s /tmp/src "/Users/u/ext/$n/link"'), store);
     expect(w.ok).toBe(false);
     if (!w.ok) {
       expect(w.reason).toBe("write destination unanchored (/Users/u/ext/$n/link)");
       expect((w.misses ?? []).map((m) => [m.token, m.role])).toEqual([["/Users/u/ext/$n/link", "write"]]);
     }
-    const r = await checkDspaGate(bashPd('mkdir -p "$FOO"'), store);
+    const r = await checkDspaGate(bashPd('cat "$FOO"'), store);
     if (!r.ok) expect(r.reason).toBe("runtime location unresolvable ($FOO)");
   });
 
@@ -1773,7 +1778,11 @@ describe("D-d: write operands face the write bar, not the read bar", () => {
   it("an unbound operand keeps its D7 sentinel stop — no fabricated write dir", async () => {
     const r = await checkDspaGate(bashPd(`touch "$F"`), store);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.reason).toContain("unresolvable");
+    // `touch` writes its operand, so an unbound token states a WRITE the floor
+    // cannot place; what it never does is hand the write bar a location the
+    // floor invented.
+    if (!r.ok) expect(r.reason).toContain("write destination unanchored");
+    if (!r.ok) expect(r.writeOutside ?? []).toEqual([]);
   });
 });
 

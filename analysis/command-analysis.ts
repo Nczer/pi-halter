@@ -580,6 +580,11 @@ export async function analyzeCommand(
   // out (docs/dspa-intent-floor.md §9 step 3), so the location stands as the
   // word here.
   for (const p of opaqueResolution.paths) words.push(pathWord(p, [p]));
+  // G3: a WRITE-operand ref that resolved to a concrete location wrote THERE.
+  // The parse could not mint a location for a var-initial token, so this is the
+  // seam where `ln -s src "$D/link"` becomes a write the write bar — and the
+  // floor's D-g rule for a concrete out-of-bar write — actually see.
+  writePaths.push(...opaqueResolution.writePaths);
   for (const u of opaqueResolution.unresolved) {
     // A confirmed resolution makes the sentinel concrete (D12): push only the
     // confirmed dirs outside the manual bar (all in-bar → push nothing — the
@@ -592,9 +597,16 @@ export async function analyzeCommand(
     if (confirmed && confirmed.length > 0) {
       for (const d of confirmed) {
         const outside = getOutsideCwdPaths([d], cwd, options?.isInsideAllowedDir);
-        if (outside.length > 0) words.push(pathWord(u.token, [d]));
+        if (outside.length > 0) {
+          words.push(pathWord(u.token, [d]));
+          if (u.write) writePaths.push(d);
+        }
       }
     } else {
+      // The marker is not a location, so an UNBOUND write destination stays out
+      // of `writePaths` (the write bar cannot judge an unknown place) and carries
+      // its role on the unresolved ref — which is what the floor's §4.1 veto over
+      // unanchored misses reads.
       words.push(pathWord(u.token, [u.marker]));
     }
   }

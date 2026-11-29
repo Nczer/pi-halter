@@ -1570,7 +1570,15 @@ export async function checkDspaGate(
       }
       return haystack.includes(t);
     };
+    // A WRITE-operand position the parse recognised on an opaque token survives
+    // resolution only as a flag: `ln -s src "$D/$n"` has no location to mint, so
+    // neither the writePaths nor the redirectTargets test below can link the two,
+    // and the write reached the floor as a read miss.
+    const writeSlot = (analysis.prompt.unresolved ?? []).some(
+      (u) => u.write === true && (u.token === t || u.token === raw),
+    );
     const isWrite =
+      writeSlot ||
       (analysis.writePaths ?? []).some(
         (w) => (marker !== null && w.includes(marker)) || matchesToken(w),
       ) ||

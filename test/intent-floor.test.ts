@@ -214,6 +214,30 @@ describe("miss facts (gate)", () => {
     expect(m.map((f) => [f.kind, f.token, f.prefix, f.role])).toEqual([["unresolved", "$OUT", "", "write"]]);
   });
 
+  it("a link written under a variable directory is a WRITE miss however the path is spelled", async () => {
+    // The destination of `ln -s` is a WRITE. An opaque one names no location for
+    // the parse to mint, so the role was lost at the resolver: the unbound
+    // `"$D/$n"` arrived as a READ miss (an in-bar resolver answer could clear
+    // it), and the bound `"$D/link.txt"` — a concrete out-of-bar write, which D-g
+    // never lets a grant clear — arrived as a read outside-path. A var-initial
+    // READ (`cat $F`) is still a read.
+    const unbound = await miss('D=/Users/u/ext; ln -s /tmp/src "$D/$n"');
+    expect(unbound.reason).toContain("write destination unanchored");
+    expect(unbound.m).toEqual([
+      expect.objectContaining({ kind: "unresolved", token: "$D/$n", role: "write" }),
+    ]);
+    const bound = await miss('D=/Users/u/ext; ln -s /tmp/src "$D/link.txt"');
+    expect(bound.reason).toContain("writes");
+    expect(bound.m).toEqual([]);
+    const flagSlot = await miss("sort -o $OUT data.txt");
+    expect(flagSlot.m.map((f) => f.role)).toEqual(["write"]);
+    // The static-prefix spelling was already right — pinned so the fix cannot
+    // drift it, and the read side of the same mechanism stays a read.
+    const prefix = await miss('ln -s /tmp/src "/Users/u/ext/$n/link"');
+    expect(prefix.m.map((f) => [f.kind, f.role])).toEqual([["unresolved", "write"]]);
+    expect((await miss("cat $F")).m.map((f) => f.role)).toEqual(["read"]);
+  });
+
   it("a concrete out-of-bar WRITE carries no misses (D-g: it always prompts)", async () => {
     const { reason, m } = await miss("echo hi > /Users/u/out/file.txt");
     expect(reason).toContain("writes");
@@ -539,7 +563,11 @@ describe("intent over a miss stop", () => {
       guardFault?: string;
     };
     expect(dspa.judgeSkipped).toBe("floor-before-verdict");
-    expect(String(dspa.guardFault)).toContain("unanswerable ($EXTDIR/$n)");
+    expect(String(dspa.guardFault)).toContain("write effect at an unnamed location ($EXTDIR/$n)");
+    // The WRITE wording, not the read one: `ln`'s destination is a write operand
+    // even when the token never resolves, so the guard applies the hold a write
+    // gets instead of the read question (which an in-bar resolver answer could
+    // have answered away).
     // One fact, one text: what the title is built from and what the row records.
     expect(dspa.guardFault).toBe(unres()[0].guard);
   });
