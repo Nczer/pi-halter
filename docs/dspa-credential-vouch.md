@@ -200,6 +200,11 @@ without touching manual mode.
   the very commands from the trigger corpus).
 - **V-d — read + credential in one act**: one keypress records a session read
   grant AND the accreditation, because the corpus commands name the dir itself.
+  Both halves carry the same root guard (2026-11-29): `accreditDir` refuses `/`,
+  and `store.addAllowed` refuses a `/` read grant exactly as it already refused a
+  `/` write grant — the click calls the two in a row and only the first checked,
+  so a stop whose dir IS the root (a root-level `/.env`) would have stored a read
+  grant over the whole filesystem and switched the read bar off for the session.
   Writes excluded. Rejected: credential-only (double stop), read+credential+write
   (collapses the read/write split kept absolute since 3.49).
 - **V-e — judge routing**: stage-1 skip, stage 2 decides (the operator's

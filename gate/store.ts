@@ -306,17 +306,23 @@ export function createStore(nowFn = Date.now): Store {
       });
       // A clicked grant is operator-owned: if it covers a dir the intent pass
       // had learned, /halter-forget must no longer be able to drop it.
+      // Both tiers guard themselves the same way (`addLearnedReadDirs`,
+      // `accreditDir` do too): an empty string, a `<unresolved-…>` sentinel or
+      // `/` would put the whole filesystem behind a bar via
+      // isInsideAllowedDir. `/` is not hypothetical: the credential-accreditation
+      // click pairs `accreditDir(dir)` with `addAllowed({readDirs:[dir]})`, and
+      // only the former refuses `/` — a root-level `/.env` stop clicked once
+      // would otherwise have disabled the READ bar for the session. Every
+      // intended caller filters root already (RuleGenerator.withoutRoot,
+      // prompt-builder's resolverDirs); the store refuses it so no future caller
+      // has to remember.
       rules.readDirs?.forEach(d => {
-        if (!d || d.startsWith("<")) return;
+        if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") return;
         readDirs.add(d);
         learnedReadDirs.delete(d);
       });
-      // A granted WRITE directory is checked the same way the LEARNED ones are
-      // (`addLearnedReadDirs`, `accreditDir`): an empty string, a
-      // `<unresolved-…>` sentinel or `/` would put the whole filesystem behind
-      // the write bar via `isInsideAllowedDir` — `/` in particular can arrive as
-      // a clicked grant when an outside-dir resolution degrades. Read grants keep
-      // the narrower guard (empty / sentinel), the asymmetry noted at port time.
+      // A granted WRITE directory: the same guard, for the same reason (a root
+      // write grant arrives the same way when an outside-dir resolution degrades).
       rules.writeDirs?.forEach(d => {
         if (!d || d === "/" || d.startsWith("<") || canonStorePath(d) === "/") return;
         writeDirs.add(d);

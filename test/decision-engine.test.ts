@@ -1648,14 +1648,18 @@ describe("Bash: root filesystem search (find /) must not auto-allow", () => {
     expect(d.kind).toBe("prompt");
   });
 
-  it("find / auto-allows after read dir approval for /", async () => {
+  it("a read grant of / is refused: find / still prompts", async () => {
+    // One click must not hand out the whole disk. The UI never produces this
+    // grant (`RuleGenerator.withoutRoot`, prompt-builder's resolverDirs filter),
+    // so the guard sits in the store: `addAllowed` drops a root entry, exactly
+    // as it drops a root WRITE grant, and the bar keeps standing.
     const store = createStore();
     store.addAllowed({ readDirs: ["/"] });
     const d = await decide(
       { type: "bash", command: "find / -iname '*.txt'", cwd },
       store,
     );
-    expect(d.kind).toBe("auto-allow");
+    expect(d.kind).toBe("prompt");
   });
 
   it("find /tmp auto-allows (/tmp is in allowedReadPaths)", async () => {

@@ -279,3 +279,20 @@ describe("credentialClassCleared (the stage-1 skip route)", () => {
     expect(credentialClassCleared(filePd(`${ROOT}/notes.txt`, ROOT, false, null), store)).toBe(false);
   });
 });
+
+describe("the accreditation click's paired read grant", () => {
+  // One click, two grants: accreditDir(dir) plus addAllowed({readDirs:[dir]})
+  // (V-d). Only the former used to refuse `/` — so a credential stop whose dir
+  // IS the root (a root-level `/.env`) clicked once stored a read grant covering
+  // the filesystem: the read bar, off for the session. Both tiers guard
+  // themselves identically now, so the pairing cannot leak.
+  it("a / click grants nothing to the read bar", () => {
+    expect(store.accreditDir("/")).toBe(false);
+    store.addAllowed({ readDirs: ["/"] });
+    expect(store.isInsideAllowedDir("/etc/passwd", "read")).toBe(false);
+    // A real dir still gets both grants from the same pair of calls.
+    store.accreditDir(ROOT);
+    store.addAllowed({ readDirs: [ROOT] });
+    expect(store.isInsideAllowedDir(`${ROOT}/ca.pem`, "read")).toBe(true);
+  });
+});
