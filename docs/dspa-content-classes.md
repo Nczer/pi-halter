@@ -81,6 +81,12 @@ The grant also has to have a judge to hand. The manual/auto file-policy door
 has none, so an accreditation does not clear it: clearing it would silently
 auto-allow a credential read (`docs/dspa-credential-vouch.md` §4.5).
 
+A **shape**-keyed stop is a third thing, and it needs no grant: `rm -rf ./build
+&& tar …` was stopped for the *presence* of a shape the judge rules on by
+default, not for its scope, so D35 (`docs/dspa-redesign.md`) hands that stop to
+the cascade. A verb-shaped flag is not a bar; where a bar exists beside it
+(`delete-scale`, egress, the write bar) the bar is tested first and still stops.
+
 ## 3. Decisions
 
 ### T1 — exa becomes C1: new gate kind `egress`, judgeable

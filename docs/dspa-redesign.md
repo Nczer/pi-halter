@@ -2167,6 +2167,65 @@ the hop filter (analysis/command-analysis.ts); hop targets in the floor set
 (judge/paths.ts). Tests: 75 files / **4899** (was 75 / 4894 at 4.12.0), and the
 five new rows were each A/B'd — they fail on HEAD.
 
+### D35. A shape-only floor stop beside a bounded rm is the judge's to release (2026-11-29)
+
+**Defect.** The rm carve-out releases a bounded, explicit rm, and the branch then
+re-stopped the whole command for any risk reason that survived the carve-out's own
+exemptions (`RM_RISK_REASON_RE`, D-b's class-label exemption, the location and
+wrapper families). The filter keys on the reason's **presence**, not on what it
+claims, so a SHAPE the judge rules on by default — an interpreter running, a `tar`,
+a `ln` — held the command for the human. Frozen ledger: **16** such prompts in 2152
+bash rows, and each one had already paid the full judge pair before the human was
+asked, because D16 makes a floor stop advisory (stage 1 AND stage 2 run). The
+interrupt was a second question about a command whose verdict was already in hand.
+
+**Rule.** `analysis/risk-classes.ts` names every surviving reason. When all of them
+are **released shapes** — script execution, archive operations, remote file
+transfer, link creation, process termination, the five classes this ledger measures
+— the `dangerous` stop does not fire, and the cascade that was already running
+decides: stage 1 `approve`+low auto-allows, while `deny`, `defer` and a failed call
+still reach the operator, whose prompt is then the judge's own decline with no floor
+stop attached to it.
+
+Never a shape, each named in the table so an audit sees *considered and kept*
+rather than *never looked at*: **mass deletion** in every form — the evaluator's
+counts, `entire tree|home deleted`, `aws s3 rm --recursive (bulk deletion)` — the
+operator's exclusion, blast radius staying a human call; `[…Absolute]` bars; the
+git forms that discard pre-existing work (my conservative call, kept despite two
+ledger rows: the judge has no copy of what was thrown away); a git command pointed
+outside the working set, which is a location; fetch-and-run and package managers;
+remote teardown; device, power, privilege; arbitrary code; in-place editors and
+per-file walkers. The filter runs LAST in the branch — delete-scale, the rm-target
+rules, the path, write and credential bars, the absolute bars and egress all had
+their turn first and passed — and the release is narrower than the reason text:
+`rm -rf ./out && rsync -a src/ host:dst/` still stops, as `network-egress`.
+
+The table is a fail-**closed** allowlist keyed on reason TEXT, the same coupling the
+carve-out's exemption regexes already use: a reason string is a risk flag's only
+identity once analysis leaves the evaluator. A reason this file never heard of is
+not a shape and keeps its stop.
+
+**Measured before shipping** (frozen `.log/decisions.jsonl`, **2152** bash rows,
+HEAD vs D35, floor + gate, no model): rows newly passing the gate **5**, new stops
+**0**, and the `dangerous` class **16 → 5**. Six of the 16 fell through the filter
+onto the more precise bar the shape reason had been naming first — 2 →
+`outside-base`, 2 → `write-outside-base`, 2 → `untrusted-package` — so those
+prompts now offer a grant instead of a bare danger flag; every other class count is
+unchanged (they are the 388→390 and friends). Judge cost goes down, never up: a
+floor stop pays two model calls (D16), a released row pays one when stage 1
+approves low.
+
+**Wiring.** `analysis/risk-classes.ts` (new — `classifyShape` / `judgeReleasableShape`
+/ `releasableShapeClass`, one ordered table, and a `stripTags` that never strips an
+`[Absolute]` tag); `gate/dspa-gate.ts` filters `otherDanger` through it, so the stop
+sentence names only the blocking reasons. Tests: `test/risk-classes.test.ts` (the
+released five, mass-delete and non-shape rows, the fail-closed case, and a coverage
+case that drives the real evaluators over a 50-command corpus and asserts every
+reason they emit is a table entry — that is where a new evaluator reason surfaces,
+since at the gate it fails silently) plus 6 gate rows and 2 `/dspa` integration
+rows, one of which is the judge-decline path. Suite **76 files / 4913** (was 75 /
+4899 at 4.12.0), and every new row was A/B'd — they fail on HEAD.
+
 ## 4. Phasing
 
 - **Phase 1 — done**: rm-branch non-rm-dangerous filter (`4957afc`); dspa
