@@ -94,6 +94,7 @@ import { cdBaseBounds, baseWriteAccess, OUT_REDIRECT_RE, BARE_REDIRECT_RE } from
 import { rootScanTarget } from "../analysis/evaluators/disk-evaluator";
 import { getDelegatedCommand, segmentFetchPackage, segmentFetchOptionsOk } from "../analysis/segment-helpers";
 import { operativeTokens, staticRootOf, unquote as cleanToken } from "../analysis/delete-scale";
+import { judgeReleasableShape } from "../analysis/risk-classes";
 import { tokenizeSegment, splitOnPipe } from "../analysis/tokenizer";
 import {
   NETWORK_COMMANDS,
@@ -1217,8 +1218,19 @@ export async function checkDspaGate(
         !CLASS_LABEL_REASON_RE.test(r) &&
         !(RM_LOCATION_REASON_RE.test(r) || (wrappersRedundant && RM_WRAPPER_REASON_RE.test(r))),
     );
-    if (otherDanger.length > 0) {
-      return { ok: false, stopClass: "dangerous", reason: `dangerous: ${otherDanger.join("; ").slice(0, 120)}`, advisory: true };
+    // D35 (docs/dspa-redesign.md): a shape-only finding does not stop. The
+    // reasons above are what survived the carve-out's own exemptions; when every
+    // one of them is a SHAPE the judge rules on (script execution, archive ops,
+    // remote file transfer, link creation, process termination), the rm next to
+    // it is the command the judge already saw and approved — 19 measured prompts
+    // in .log/decisions.jsonl, all 19 judged fine, all 19 already running the
+    // pair advisorily. Mass deletion, irreversible bars, and location findings
+    // are NOT shapes (analysis/risk-classes.ts), so those still stop, as does an
+    // unknown reason text. The judge's authority here is the cascade that was
+    // already running: a deny, a defer or a failed call still prompts.
+    const blocking = otherDanger.filter((r) => !judgeReleasableShape(r));
+    if (blocking.length > 0) {
+      return { ok: false, stopClass: "dangerous", reason: `dangerous: ${blocking.join("; ").slice(0, 120)}`, advisory: true };
     }
   }
   // D-g: the absolute bars. Everything else the pattern tables label is a class

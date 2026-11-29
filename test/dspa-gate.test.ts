@@ -909,13 +909,14 @@ describe("rm carve-out (explicit, bounded targets only)", () => {
     }
   });
 
-  it("non-rm content alongside rm: bars and evaluator reasons stop, class names are judged", async () => {
+  it("non-rm content alongside rm: bars and non-shape reasons stop, class names are judged", async () => {
     // The carve-out covers only rm's own footprint. D-b (2026-10-19) made the
     // half that changes explicit: an absolute bar or an evaluator-side reason
     // next to rm stays a floor stop; an unflagged pattern-table CLASS label is
-    // a name the judge rules on, exactly as it is without the rm.
+    // a name the judge rules on, exactly as it is without the rm. D35 moved one
+    // entry of this group (`python … script execution`) into the released shapes —
+    // see the "shape-only companion" block below.
     for (const [cmd, what] of [
-      ["python3 gen.py && rm -f ./out.txt", "[Tool] python"],
       ["echo x | sh && rm -f ./a.txt", "pipe to a shell"],
       ["rm -f ./b.txt && git clean -fdx", "[Absolute] git clean"],
       ["rm -f ./b.txt && mkfs.ext4 /dev/sdb", "[Absolute] mkfs"],
@@ -924,11 +925,72 @@ describe("rm carve-out (explicit, bounded targets only)", () => {
       expect(r.ok, cmd).toBe(false);
       if (!r.ok) expect(r.reason, cmd).toContain(what);
     }
-    // `tar` is deliberately NOT in this group: it also carries an evaluator
-    // reason (`[Tool] tar/zip/… archive operations`), which keeps blocking in
-    // the rm branch — the exemption covers class labels only.
+    // `tar` is no longer in this group either: its evaluator reason
+    // (`[Tool] tar/zip/… archive operations`) is a released shape under D35.
     for (const cmd of ["cp ./a.txt ./b.txt && rm -f ./b.txt", "touch x && rm x"]) {
       expect((await checkDspaGate(bashPd(cmd), store)).ok, cmd).toBe(true);
+    }
+  });
+});
+
+// ── D35: a shape-only floor stop is the judge's to release ──────────────────
+
+describe("rm carve-out — shape-only companion (D35)", () => {
+  it("releases a bounded rm whose only other finding is a judge-releasable shape", async () => {
+    // Measured on .log/decisions.jsonl: 19 prompts of exactly this shape, and the
+    // judge pair that already ran advisorily on them approved all 19.
+    for (const cmd of [
+      "rm -rf ./build && python3 script.py",
+      "rm -f ./x && node index.js",
+      "rm -rf ./out && tar -czf a.tgz src",
+      "rm -rf ./out && ln -s a b",
+      "rm -f ./pid && kill 4321",
+    ]) {
+      const r = await checkDspaGate(bashPd(cmd), store);
+      expect(r.ok, cmd).toBe(true);
+    }
+  });
+
+  it("a released shape that also leaves the machine keeps its own bar", async () => {
+    // `[System] rsync (remote file transfer)` is a releasable SHAPE, and egress is
+    // decided before this filter — the release is narrower than the reason text.
+    const r = await checkDspaGate(bashPd("rm -rf ./out && rsync -a src/ host:dst/"), store);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.stopClass).toBe("network-egress");
+  });
+
+  it("a non-shape reason beside the released shape still stops", async () => {
+    const r = await checkDspaGate(bashPd("rm -rf ./out && python3 s.py && uv pip install ruff"), store);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toContain("uv (python package manager)");
+  });
+
+  it("mass deletion is never released beside a bounded rm", async () => {
+    const r = await checkDspaGate(bashPd("rm -rf ./out && aws s3 rm s3://bucket/prefix --recursive"), store);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.stopClass).toBe("dangerous");
+    if (!r.ok) expect(r.reason).toContain("bulk deletion");
+  });
+
+  it("git forms that discard pre-existing work keep their stop", async () => {
+    for (const cmd of [
+      "rm -f ./x && git checkout src/a.ts",
+      "rm -f ./x && python3 s.py && git checkout src/a.ts",
+    ]) {
+      const r = await checkDspaGate(bashPd(cmd), store);
+      expect(r.ok, cmd).toBe(false);
+      if (!r.ok) expect(r.reason, cmd).toContain("git checkout");
+    }
+  });
+
+  it("the stop sentence names the blocking reason, not the released shape", async () => {
+    const r = await checkDspaGate(
+      bashPd("rm -rf ./out && tar -czf a.tgz src && uv pip install ruff"), store,
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toContain("uv (python package manager)");
+      expect(r.reason).not.toContain("archive operations");
     }
   });
 });
@@ -1225,8 +1287,11 @@ describe("D16: every floor stop is advisory (2026-09-02)", () => {
     }
   });
 
-  it("rm-neighborhood danger is advisory (an interpreter next to rm)", async () => {
-    const r = await checkDspaGate(bashPd("python3 gen.py && rm -f ./out.txt"), store);
+  it("rm-neighborhood danger is advisory (a non-shape reason next to rm)", async () => {
+    // D35 released the interpreter row of this case (`python … script execution`
+    // beside a bounded rm now reaches the judge); a fetch-and-run reason keeps
+    // the stop, and the stop is still advisory.
+    const r = await checkDspaGate(bashPd("rm -f ./out.txt && uv pip install ruff"), store);
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.reason).toContain("dangerous");

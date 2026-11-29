@@ -1050,10 +1050,11 @@ describe("fall-through", () => {
   it("hard gate block (rm neighborhood) → judge runs advisory, stop stands (D16)", async () => {
     setDspaActive(true);
     // The mocks return no verdict, so the prompt is bare — the point is the
-    // D16 flow: both stages run on a formerly bare rm-class stop (an
-    // interpreter running, then cleaning up after itself), and the floor's stop
-    // stays in the log. rm is never auto-allowed.
-    await runGate(bashDecision("python3 gen.py && rm -f gen.out"));
+    // D16 flow: both stages run on a formerly bare rm-class stop, and the
+    // floor's stop stays in the log. rm is never auto-allowed. D35 moved the
+    // interpreter shape out of this stop (see the D35 pair below), so the
+    // companion here is a fetch-and-run reason, which is not a shape.
+    await runGate(bashDecision("rm -f gen.out && uv pip install ruff"));
     expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
     expect(judgePrompt.getStage2Verdict).toHaveBeenCalledTimes(1);
     const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
@@ -1064,6 +1065,30 @@ describe("fall-through", () => {
     }
     expect(fallthrough?.verdict).toBeNull();
     expect(String(logLines()[0].dspa)).toMatch(/^gate: /);
+  });
+
+  it("D35: a shape-only rm companion no longer stops — stage 1 approve/low runs it", async () => {
+    setDspaActive(true);
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ explanation: "regenerates the file it just cleaned" }),
+    );
+    await runGate(bashDecision("python3 gen.py && rm -f gen.out"));
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+    expect(getDspaStats().autoAllowed).toBe(1);
+    expect(logLines()[0].kind).toBe("auto-allow");
+  });
+
+  it("D35: the judge's no still reaches the operator (no floor stop to hide behind)", async () => {
+    setDspaActive(true);
+    vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
+      verdict({ approve: "deny", risk: "high", explanation: "deletes the only copy" }),
+    );
+    await runGate(bashDecision("python3 gen.py && rm -f gen.out"));
+    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
+    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
+    // gate.ok true is the release: the prompt is the JUDGE's decline, not the floor's.
+    expect(fallthrough?.gate.ok).toBe(true);
+    expect(fallthrough?.verdict?.approve).toBe("deny");
   });
 
   it("file outside base → the stop stands, and stage 1's verdict rides the prompt", async () => {
