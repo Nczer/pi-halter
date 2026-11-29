@@ -148,7 +148,6 @@ describe("D21 baseWriteAccess: write-verb class", () => {
       "ls corpus-patches/patches",
       "ls corpus-patches/patches | wc -l",
       "git status",
-      "git commit -m x",
       "sed 's/x/y/' rel.txt",          // not in-place: writes nothing
       "mkdir /abs/dir",                // resolvable: the path set covers it
       "mv /abs/a /abs/b",

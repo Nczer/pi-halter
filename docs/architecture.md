@@ -368,21 +368,52 @@ What gets minted is what the subcommand states outright
 role of the same operand position:
 
 - the REPOSITORY a location flag names (`-C DIR`, `--work-tree[=DIR]`) — a WRITE
-  for the subcommands that rewrite that working tree (`GIT_TREE_WRITE_SUBCOMMANDS
-  = {apply, am}`), a read for every other one;
+  for every verb that changes a repository (`GIT_REPO_WRITE_SUBCOMMANDS`: one
+  that moves the working tree, a ref, or the object database — `checkout`,
+  `restore`, `switch`, `reset`, `stash`, `clean`, `branch`, `tag`, `rm`, `mv`,
+  `commit`, `add`, `merge`, `rebase`, `push`, `fetch`, `gc`, `worktree remove`,
+  …, and `apply`/`am`/`init`, which already minted it), and a READ for the verbs
+  that only report (`status`, `log`, `diff`, `stash list`, `branch -a`,
+  `worktree list`, `remote show`, `reflog`, `config --get`);
 - the FILES the subcommand is told to read: apply/am's positional patch or
-  mailbox, and `commit`'s `-F`/`--file`/`-t`/`--template` message file.
+  mailbox, and `commit`'s `-F`/`--file`/`-t`/`--template` message file;
+- the FOLDER `clone` lays down — its destination positional as a write, a local
+  source as a read, a `https://` source as no location at all (with no
+  destination the new folder lands in the folder the command runs in, which is
+  the base's job below).
 
-Nothing else: revisions, refs, and a bare `commit -m` message mint no path, and
-the table is closed (`git status`, `git log`, `git diff`, `git checkout` mint
-nothing, so they cannot gain a prompt).
+Whether a verb changes the repository is one predicate,
+`gitSubcommandWritesRepo(sub, args)`, and it reads the verb's own flags:
+`--dry-run` anywhere, `clean -n`, a listing sub-word (`stash list`, `branch -a`,
+`worktree list`) and a query flag (`config --get`, `tag -v` verifies a signature,
+which is a read) all answer NO. A flag means what its VERB means: `-u` lists
+nothing for `branch`, it sets the upstream.
 
-A repository named by the SHELL's cwd (`cd repo && git apply p`) has no token to
-mint — that one is the D-h base-write proxy, which is why `baseWriteAccess`
-(cwd-tracking) asks `gitOperandRoles` for the same answer rather than consulting
-the write-role table: git is absent there too, because its verb is the
-subcommand. Both layers share the predicate, and both keep bare-relative
-operands unminted (see `isResolvableTarget`: minting one resolves it against the
+One rule, sorted by where a verb writes rather than by how destructive it looks:
+the floor already stopped `git clean -fd` and `git reset --hard` outright, but in
+a folder the READ bar admits — `~/.pi`, or any `halter.readDirs` grant, which is
+every repository an agent works in after a `cd` — `checkout -- .` (discard the
+working tree), `stash drop`, `branch -D`, `git rm`, `worktree remove` reached the
+judge with an EMPTY write set: nothing for the write bar to check. And
+`checkout main`, `stash push`, `reset HEAD~1` auto-allowed without even reaching
+it. A bar that stops `clean` but not `commit` prices a verb by its scariest
+spelling and teaches the operator to approve the prompt unread.
+
+Nothing is paid on the reporting side either: those verbs mint the repository as
+a READ exactly as they did before, so `git -C DIR status` gains no prompt. The
+mutating family is ordinary traffic rather than an exotic corner — 225 of the 784
+classified git segments in five days of ledger (2026-11-24→29).
+
+Nothing else: revisions, refs, and a bare `commit -m` message mint no path — and
+with no location flag nothing is minted at all, so `git checkout main` in the
+working folder gains no prompt of its own (the base carries it, below).
+
+A repository named by the SHELL's cwd (`cd repo && git apply p`, `cd repo && git
+checkout -- .`) has no token to mint — that one is the D-h base-write proxy,
+which is why `baseWriteAccess` (cwd-tracking) asks `gitOperandRoles` for the same
+answer rather than consulting the write-role table: git is absent there too,
+because its verb is the subcommand. Both layers share the predicate, and both
+keep bare-relative operands unminted (see `isResolvableTarget`: minting one resolves it against the
 PARSE-time cwd, which after a `cd` is a folder the command never reads — and a
 resolvable operand suppresses D20's base flag, which measured as an AUTO-ALLOW).
 

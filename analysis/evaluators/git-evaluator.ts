@@ -4,6 +4,7 @@ import { EvalCache, EvaluatorResult, RiskEvaluator } from "./types";
 import { getFirstWord, isGitDangerous, parseGitSubcommand, GIT_CLEAN_FLAGS_RE, GIT_DRY_RUN_RE } from "../segment-helpers";
 import { skipEnvPrefixes } from "../../config";
 import { GIT_FORCE_LEASE_REASON_TAIL, GIT_FORCE_REASON_TAIL } from "../../config/dangerous-patterns";
+import { GIT_REMOTE_SOURCE_RE } from "../../config";
 import { tokenizeSegment } from "../tokenizer";
 import { expandTilde } from "../path-util";
 import { getOutsideCwdPaths, resolvePathReal } from "../path-analysis";
@@ -15,10 +16,6 @@ import { getOutsideCwdPaths, resolvePathReal } from "../path-analysis";
  *  used to reach the table unchecked: `git -C ~/Downloads/x init` wrote a repo
  *  outside cwd and auto-allowed. */
 const GIT_LOCATION_VALUE_FLAGS = new Set(["-C", "--git-dir", "--work-tree"]);
-
-/** A remote source (`https://…`, `git://…`, `user@host:path`) — never a local
- *  read, so it is not a location question. */
-const GIT_REMOTE_SOURCE_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/|^[^/]+@[^/]+:/;
 
 /** The positional arguments a git subcommand WRITES (`clone <repo> [dir]`,
  *  `init [dir]`, `worktree add <dir>`, `archive -o <file>`,

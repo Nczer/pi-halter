@@ -524,21 +524,161 @@ export function gitNetworkSubcommand(words: string[]): string | null {
   return GIT_NETWORK_SUBCOMMANDS.has(sub) ? sub : null;
 }
 
-/** git subcommands that rewrite the working tree they act on, without naming
- *  what they change: `git apply my.patch` READS the patch and writes the
- *  repository, and `git am` applies mailboxes the same way. Deliberately
- *  closed — commit/add/stash touch only `.git`, and the destructive ones
- *  (reset, checkout, clean…) own a reason string in the risk table and name
- *  their pathspecs as operands. */
-export const GIT_TREE_WRITE_SUBCOMMANDS = new Set(["apply", "am"]);
+/** git subcommands whose POSITIONAL operands are files they READ — a patch or a
+ *  mailbox — while the repository itself is what they change (`GIT_REPO_WRITE_
+ *  SUBCOMMANDS` says that part). Every option of theirs carries its value
+ *  inline (`-p2`, `--directory=DIR`), so nothing else competes for the slot. */
+export const GIT_PATCH_OPERAND_SUBCOMMANDS = new Set(["apply", "am"]);
 
 /** Subcommands whose POSITIONAL operand is a folder they CREATE — the opposite
- *  role from a read operand, so it must not join the tree-write set (whose
- *  positionals are patches). `git init DIR` builds `DIR/.git`. */
+ *  role from a read operand, so it must not join the patch-operand set. `git
+ *  init DIR` builds `DIR/.git`. */
 export const GIT_WRITE_OPERAND_SUBCOMMANDS = new Set(["init"]);
 
 /** The flags naming the REPOSITORY a git command acts on. */
 export const GIT_REPO_FLAGS = new Set(["-C", "--work-tree", "--git-dir"]);
+
+/**
+ * Every subcommand that CHANGES the repository it acts on — its working tree,
+ * its refs, or its object database. This is what makes the directory a git
+ * command names with `-C`/`--git-dir`/`--work-tree` a WRITE rather than a read,
+ * and what marks the shell's cwd as written when nothing names a place
+ * (`cd repo && git checkout -- .` has no token to mint).
+ *
+ * The boundary is the repository's own state, not the size of the change:
+ * `git commit` rewrites `.git/objects` and a ref as surely as `git clean -fd`
+ * erases a working tree. A bar that saw one and not the other would be sorting
+ * commands by how destructive they look instead of by where they write — and it
+ * measured badly (2026-11-29, the /dspa floor with a read-granted repository
+ * outside the write bar): `git checkout -- .`, `git restore .`, `git stash drop`,
+ * `git branch -D`, `git worktree remove`, `git rm`, `git gc --prune=now` and
+ * `git reflog expire` all passed the floor with an EMPTY write set, so the judge
+ * weighed them with no location at all, and `git checkout main` / `git stash push`
+ * / `git reset HEAD~1` auto-allowed without ever reaching a judge. `apply`/`am`/
+ * `init` already minted the repository as a write, so the old cut was not even
+ * consistent about mutating verbs.
+ *
+ * Absent on purpose:
+ *  - read-only subcommands (status, log, diff, show, grep, blame, ls-*, rev-*,
+ *    cat-file, describe, merge-base, check-*, fsck, verify-*, …);
+ *  - the verbs whose output is a file the command STATES, not the repository
+ *    (`archive -o`, `format-patch`, `bundle create` — that operand carries it);
+ *  - anything unknown: analysis/write-roles' closed world — a verb with no entry
+ *    mints nothing, it does not mint a guess.
+ * Subcommands that mutate only behind a word or a flag are listed here and
+ * decided by `gitSubcommandWritesRepo`.
+ */
+export const GIT_REPO_WRITE_SUBCOMMANDS = new Set([
+  "add", "am", "apply", "bisect", "branch", "cherry-pick", "checkout", "clean",
+  "clone", "commit", "config", "fetch", "filter-branch", "gc", "init", "maintenance",
+  "merge", "mv", "notes", "prune", "prune-packed", "pull", "push", "rebase", "reflog",
+  "remote", "repack", "replace", "restore", "revert", "reset", "rm", "stage", "stash",
+  "submodule", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "worktree",
+]);
+
+/** The reporting half of the mixed verbs: `git stash list` reports, `git stash
+ *  drop` destroys. `git stash branch` belongs on the changing side (it creates a
+ *  branch and drops the stash), so only these words report. */
+const GIT_LISTING_SUBSUB: Record<string, Set<string>> = {
+  stash: new Set(["list", "show"]),
+  reflog: new Set(["show", "exists"]),
+  worktree: new Set(["list", "status"]),
+  remote: new Set(["show", "get-url"]),
+  bisect: new Set(["log", "view", "visualize"]),
+  submodule: new Set(["status", "list"]),
+};
+
+/** For these verbs, a MISSING sub-word is the reporting form too
+ *  (`git worktree` lists worktrees, `git remote` lists remotes). */
+const GIT_BARE_IS_LISTING = new Set(["reflog", "worktree", "remote", "bisect", "submodule"]);
+
+/** A remote source (`https://…`, `git://…`, `user@host:path`) — not a local
+ *  read, so never a location question. Owned here so the clone operand role and
+ *  the risk evaluator ask the same question. */
+export const GIT_REMOTE_SOURCE_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/|^[^/]+@[^/]+:/;
+
+/** `git branch`/`tag` queries vs changes. A listing flag answers "what is there";
+ *  a change flag moves or removes something; a bare positional NAME creates
+ *  (`git branch x`, `git tag v1`), so it decides only when no query flag speaks.
+ *  `git tag -v v1` VERIFIES a signature and `git branch -v` lists with SHAs: both
+ *  read. `git branch -u <upstream>` SETS upstream — `-u` is a change for branch
+ *  and has no reading as a query. */
+const REF_QUERY_FLAGS = new Set([
+  "-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--no-merged",
+  "--contains", "--no-contains", "--merged", "--points-at", "-i", "--ignore-case",
+]);
+const BRANCH_CHANGE_FLAGS = new Set([
+  "-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--rename", "--copy", "--clone",
+  "-u", "--set-upstream", "--unset-upstream", "--track", "-f", "--force",
+]);
+
+/** `git config` reads with these, and writes a file the command does NOT keep in
+ *  the repository with these (`--global` is `~/.gitconfig`, `--file` is a place
+ *  the operand names) — so neither mints the repository. */
+const CONFIG_QUERY_FLAGS = new Set(["-l", "--list", "--get", "--get-all", "--get-regexp", "--get-color", "--get-colorbool"]);
+const CONFIG_OTHER_FILE_FLAGS = new Set(["--global", "--system", "-f", "--file", "--blob"]);
+
+/** The unambiguous dry run. The short `-n` is deliberately NOT read as one across
+ *  the table — it is `--no-tags` for fetch and `--include` elsewhere, and reading
+ *  it as a dry run would leave a real write unminted. `git clean` is the one
+ *  verb whose `-n` has a single meaning, and its absolute bar already tests the
+ *  same shape (analysis/segment-helpers' GIT_DRY_RUN_RE — the two must not drift).
+ *  Inlined rather than imported: segment-helpers imports this module. */
+const GIT_CLEAN_DRY_RUN_RE = /^-[a-zA-Z]*n[a-zA-Z]*$/;
+
+/**
+ * Does `sub` change the repository, given the arguments that follow it? The
+ * table above answers the verb; this answers the verbs whose mutation depends on
+ * a word or a flag. `args` is the subcommand's own argument list (everything
+ * AFTER the subcommand word), raw as the shell wrote it, so a quoted operand is
+ * stripped here.
+ */
+export function gitSubcommandWritesRepo(sub: string, args: string[]): boolean {
+  if (!GIT_REPO_WRITE_SUBCOMMANDS.has(sub)) return false;
+  if (args.some((a) => a === "--dry-run")) return false;
+  if (sub === "clean" && args.some((a) => GIT_CLEAN_DRY_RUN_RE.test(stripQuotes(a)))) return false;
+
+  const words = args.map((a) => stripQuotes(a));
+  const flags = words.filter((a) => a.startsWith("-"));
+  const positionals = words.filter((a) => !a.startsWith("-"));
+  const subsub = (positionals[0] ?? "").toLowerCase();
+
+  switch (sub) {
+    case "stash":
+    case "reflog":
+    case "worktree":
+    case "remote":
+    case "bisect":
+    case "submodule": {
+      if (positionals.length === 0) return !GIT_BARE_IS_LISTING.has(sub);
+      return !GIT_LISTING_SUBSUB[sub]?.has(subsub);
+    }
+    case "branch": {
+      if (flags.some((f) => BRANCH_CHANGE_FLAGS.has(f))) return true;
+      if (flags.some((f) => REF_QUERY_FLAGS.has(f))) return false;
+      return positionals.length > 0;
+    }
+    case "tag": {
+      if (flags.includes("-d") || flags.includes("--delete")) return true;
+      if (flags.some((f) => REF_QUERY_FLAGS.has(f))) return false;
+      return positionals.length > 0;
+    }
+    case "config": {
+      if (flags.some((f) => CONFIG_OTHER_FILE_FLAGS.has(f) || f.startsWith("--file="))) return false;
+      if (flags.some((f) => CONFIG_QUERY_FLAGS.has(f))) return false;
+      return positionals.length > 0;
+    }
+    case "clone": {
+      // Both spellings change a repository: `clone SRC DIR` writes DIR (minted as
+      // a write operand by gitOperandRoles); with no DIR the new folder is built
+      // inside the folder the command runs in, so that folder — the base, or the
+      // `-C` directory — is what gets written.
+      return true;
+    }
+    default:
+      return true;
+  }
+}
 
 /** Flags whose VALUE a git subcommand reads as a file (`git commit -F msg.txt`). */
 const GIT_FILE_READ_FLAGS: Record<string, string[]> = {
@@ -607,7 +747,7 @@ export function gitOperandRoles(args: string[]): GitOperandRoles | null {
   const rest = args.slice(i + 1);
   const reads: number[] = [];
   const writes: number[] = [];
-  if (GIT_TREE_WRITE_SUBCOMMANDS.has(sub)) {
+  if (GIT_PATCH_OPERAND_SUBCOMMANDS.has(sub)) {
     // apply/am take their patch / mailbox as a positional; every option of
     // theirs carries its value inline (`-p2`, `--directory=DIR`, `--whitespace=fix`).
     for (let j = 0; j < rest.length; j++) {
@@ -625,25 +765,39 @@ export function gitOperandRoles(args: string[]): GitOperandRoles | null {
       if (a.startsWith("-")) continue;
       writes.push(i + 1 + j);
     }
-  } else {
-    const flags = GIT_FILE_READ_FLAGS[sub];
-    if (!flags) return repoIdx >= 0 ? { sub, repoIdx, writesRepo: false, reads, writes } : null;
+  } else if (sub === "clone") {
+    // `git clone SRC [DIR]`: SRC is a read (a plain clone of a tree on disk),
+    // DIR is the folder it lays down. With no DIR the new folder lands inside
+    // the folder the command runs in — the base's job, so nothing is minted.
+    let pos = 0;
     for (let j = 0; j < rest.length; j++) {
       const a = stripQuotes(rest[j]);
-      const eq = a.startsWith("--") ? a.indexOf("=") : -1;
-      const name = eq > 0 ? a.slice(0, eq) : a;
-      if (flags.includes(name)) {
-        if (eq > 0) reads.push(i + 1 + j);
-        else if (rest[j + 1] !== undefined) { reads.push(i + 2 + j); j++; }
-      } else if (/^-F\S/.test(a)) {
-        reads.push(i + 1 + j); // the glued `-Fmsg.txt` spelling
+      if (a === "--") break;
+      if (a.startsWith("-")) continue;
+      if (pos === 0 && !GIT_REMOTE_SOURCE_RE.test(a)) reads.push(i + 1 + j);
+      else if (pos === 1) writes.push(i + 1 + j);
+      pos++;
+    }
+  } else {
+    const flags = GIT_FILE_READ_FLAGS[sub];
+    if (flags) {
+      for (let j = 0; j < rest.length; j++) {
+        const a = stripQuotes(rest[j]);
+        const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+        const name = eq > 0 ? a.slice(0, eq) : a;
+        if (flags.includes(name)) {
+          if (eq > 0) reads.push(i + 1 + j);
+          else if (rest[j + 1] !== undefined) { reads.push(i + 2 + j); j++; }
+        } else if (/^-F\S/.test(a)) {
+          reads.push(i + 1 + j); // the glued `-Fmsg.txt` spelling
+        }
       }
     }
   }
   return {
     sub,
     repoIdx,
-    writesRepo: GIT_TREE_WRITE_SUBCOMMANDS.has(sub) || GIT_WRITE_OPERAND_SUBCOMMANDS.has(sub),
+    writesRepo: gitSubcommandWritesRepo(sub, rest),
     reads,
     writes,
   };
@@ -654,8 +808,9 @@ export const GIT_NETWORK_SUBCOMMANDS = new Set(["push", "fetch", "pull", "clone"
 
 /**
  * The git half of the D-a fetch set: inbound only, nothing local leaves.
- * `clone` is deliberately NOT here — it lays down a whole tree the floor never
- * named, so it stays on the absolute side with `push`.
+ * `clone` is deliberately NOT here — it lays down a whole tree, so it stays on
+ * the absolute side with `push`; the folder it lays down is a location the floor
+ * sees as well (`gitOperandRoles` mints its destination operand as a write).
  */
 export const GIT_FETCH_SUBCOMMANDS = new Set(["fetch", "pull", "ls-remote"]);
 

@@ -994,4 +994,43 @@ describe("git: the subcommand's own words reach the path set", () => {
     expect(a.paths).toEqual([]);
     expect(a.writePaths).toEqual([]);
   });
+
+  it("the mutating family makes the named repository a WRITE", async () => {
+    // The location flag minted the repository as a READ for every subcommand
+    // (2026-11-29), so in a folder the read bar admits — `~/.pi`, or any granted
+    // dir — these reached the judge with an EMPTY write set: nothing for the
+    // write bar to check, and `checkout main` / `stash push` / `reset HEAD~1`
+    // auto-allowed without even reaching one. `apply`/`am`/`init` already minted
+    // it; the rest of the family was the inconsistency.
+    for (const verb of [
+      "clean -fd", "reset --hard", "checkout -- .", "restore .", "switch main",
+      "stash drop", "gc --prune=now", "branch -D x", "worktree remove /tmp/wt",
+      "rm -r dir", "add .", "commit -m msg", "push origin main", "fetch",
+    ]) {
+      const a = await analyzeCommand(`git -C ${OUT} ${verb}`, cwd);
+      expect(a.writePaths, verb).toEqual([OUT]);
+    }
+    // The reporting forms of the SAME verbs stay a read — `git stash list`
+    // destroys nothing, and a bar that stopped it priced the verb's name.
+    for (const verb of [
+      "status", "log --oneline", "diff HEAD~2", "stash list", "branch -a", "tag",
+      "worktree list", "remote show origin", "reflog", "config --get user.name",
+      "clean -n", "commit --dry-run",
+    ]) {
+      const a = await analyzeCommand(`git -C ${OUT} ${verb}`, cwd);
+      expect(a.paths, verb).toEqual([OUT]);
+      expect(a.writePaths, verb).toEqual([]);
+    }
+  });
+
+  it("clone mints the folder it lays down; a remote source is no location", async () => {
+    const a = await analyzeCommand(`git clone ${OUT}/repo.git ${OUT}/copy`, cwd);
+    expect(a.paths).toEqual([`${OUT}/repo.git`, `${OUT}/copy`]);
+    expect(a.writePaths).toEqual([`${OUT}/copy`]);
+    // With no destination the new folder lands in the folder the command runs in
+    // — the base carries it, as for a bare-relative operand.
+    const b = await analyzeCommand("git clone https://example.invalid/x.git dest", cwd);
+    expect(b.paths).toEqual([]);
+    expect(b.writePaths).toEqual([]);
+  });
 });

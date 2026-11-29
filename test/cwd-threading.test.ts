@@ -1457,27 +1457,55 @@ describe("baseWriteAccess (D18)", () => {
     // gitOperandRoles). Without this the command named no write at all.
     // `init` joins: what it creates is the base itself (`git init`), or the
     // folder it names as an operand — and then the operand carries the write.
+    // The whole mutating family joins (2026-11-29): the base was the only
+    // location `cd repo && git checkout -- .` could have named, and the read-only
+    // verbs below stayed out because a reporting verb writes nothing.
     for (const t of [
       "git apply p.patch",
       "git am mailbox/*.mbox",
       "git apply --index -p2 rel/p.patch",
       "git init",
       "git init sub",
+      "git checkout -- .",
+      "git checkout main",
+      "git restore .",
+      "git switch -c x",
+      "git clean -fd",
+      "git reset --hard",
+      "git stash drop",
+      "git stash",
+      "git gc --prune=now",
+      "git branch -D x",
+      "git worktree remove /tmp/wt",
+      "git rm -r dir",
+      "git commit -m msg",
+      "git -c user.name=x commit",
+      "git clone https://x/y.git",
     ]) {
       expect(baseWriteAccess(seg(t)), t).toBe(true);
     }
     for (const t of [
       "git status",
-      "git commit -m msg",
       "git log origin/main..HEAD",
-      "git checkout main",
       "git diff HEAD~2",
+      // The reporting forms of a mutating verb: `git stash list` destroys nothing.
+      "git stash list",
+      "git branch",
+      "git branch -a",
+      "git worktree list",
+      "git remote show origin",
+      "git reflog",
+      "git clean -n",
+      "git commit --dry-run",
+      "git config --get user.name",
       // The repository is named by a flag, so the operand mint covers that one;
       // the base stays untouched — the command never runs in it.
       "git -C /repo status",
       "git -C /repo apply p.patch",
+      "git -C /repo checkout -- .",
       // An operand of its own: that folder is the write, not the base.
       "git init /etc/foo",
+      "git clone https://x/y.git /out/y",
     ]) {
       expect(baseWriteAccess(seg(t)), t).toBe(false);
     }
@@ -1493,10 +1521,14 @@ describe("baseWriteAccess (D18)", () => {
     expect(baseAccessPath(seg("git apply p.patch"), "/etc")).toBe("/etc");
     expect(baseAccessPath(seg("git am mailbox"), "/etc")).toBe("/etc");
     expect(baseAccessPath(seg("git init sub"), "/etc")).toBe("/etc");
+    expect(baseAccessPath(seg("git checkout -- ."), "/etc")).toBe("/etc");
+    expect(baseAccessPath(seg("git stash drop"), "/etc")).toBe("/etc");
     for (const t of [
       "git status",
       "git log --oneline",
       "git diff HEAD~2",
+      "git stash list",
+      "git branch -a",
       "git -C /repo status",
       "git -C /repo apply p.patch",
       "git init /etc/foo",
@@ -1513,7 +1545,14 @@ describe("baseWriteAccess (D18)", () => {
     try {
       const ask = async (command: string) =>
         decide({ type: "bash", command, cwd: BASE } as never, createStore());
-      for (const c of [`cd ${repo} && git init`, `cd ${repo} && git apply rel.patch`]) {
+      for (const c of [
+        `cd ${repo} && git init`,
+        `cd ${repo} && git apply rel.patch`,
+        // 2026-11-29: these named no location at all, so nothing prompted and
+        // the /dspa floor had an empty write set to weigh.
+        `cd ${repo} && git checkout -- .`,
+        `cd ${repo} && git stash drop`,
+      ]) {
         const d = await ask(c);
         expect(d.kind, c).toBe("prompt");
       }
@@ -1521,6 +1560,11 @@ describe("baseWriteAccess (D18)", () => {
         `cd ${repo} && git status`,
         `cd ${repo} && git log --oneline`,
         `cd ${repo} && git diff HEAD~2`,
+        // The reporting forms of mutating verbs stay auto-allowed: a bar that
+        // stopped `git stash list` would be pricing the verb's name, not its
+        // effect.
+        `cd ${repo} && git stash list`,
+        `cd ${repo} && git branch -a`,
       ]) {
         const d = await ask(c);
         expect(d.kind, c).toBe("auto-allow");
@@ -1550,7 +1594,6 @@ describe("baseWriteAccess (D18)", () => {
       "grep pat f",
       "python3 script.py",
       "python3 /abs/s.py",
-      "git -c user.name=x commit",
       // (cat f | tee g — D21: a write verb in a later pipeline stage now
       // counts; see test/d21-write-verbs.test.ts)
     ]) {

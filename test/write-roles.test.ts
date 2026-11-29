@@ -19,7 +19,7 @@ import path from "node:path";
 import os from "node:os";
 import { describe, expect, it } from "vitest";
 import { writeOperandIndices } from "../analysis/write-roles";
-import { gitOperandRoles } from "../config";
+import { gitOperandRoles, gitSubcommandWritesRepo } from "../config";
 import { parseCommand } from "../analysis/bash-parser";
 
 /** args are the parser's arguments AFTER the command word, so index 0 of the
@@ -257,8 +257,10 @@ describe("gitOperandRoles: the subcommand decides what an operand means", () => 
   });
 
   it("a message file is a read, and only commit declares such flags", () => {
+    // commit CHANGES the repository (objects + a ref), so writesRepo is true —
+    // what stays a read is the file its `-F` names.
     expect(roles(["commit", "-q", "-F", "/m/msg.txt"])).toEqual({
-      sub: "commit", repoIdx: -1, writesRepo: false, reads: [3], writes: [],
+      sub: "commit", repoIdx: -1, writesRepo: true, reads: [3], writes: [],
     });
     expect(roles(["commit", "-Fmsg.txt"])).toMatchObject({ reads: [1] }); // the glued spelling
     expect(roles(["commit", "--file=/m/msg.txt"])).toMatchObject({ reads: [1] });
@@ -266,18 +268,64 @@ describe("gitOperandRoles: the subcommand decides what an operand means", () => 
     // than null: nothing is minted, and the caller cannot confuse "no opinion"
     // with "opinion: nothing".
     expect(roles(["commit", "-m", "text"])).toEqual({
-      sub: "commit", repoIdx: -1, writesRepo: false, reads: [], writes: [],
+      sub: "commit", repoIdx: -1, writesRepo: true, reads: [], writes: [],
     });
   });
 
-  it("global flags are walked past; a subcommand with no location operand says nothing", () => {
+  it("global flags are walked past; a read-only subcommand says READ, not NOTHING", () => {
     expect(roles(["-c", "k=v", "am", "/box/1"])).toMatchObject({ sub: "am", repoIdx: -1, reads: [3] });
-    expect(roles(["status"])).toBeNull();
-    expect(roles(["log", "origin/main..HEAD"])).toBeNull();
-    expect(roles(["diff", "HEAD~2"])).toBeNull();
+    // Every readable subcommand answers with a role object. It used to answer
+    // null, which cost the write half its door: `gitWritesItsBase` bails on
+    // null, so `cd repo && git checkout -- .` marked no write anywhere and the
+    // /dspa floor passed it (with `git stash push`, `git reset HEAD~1` and
+    // `git checkout main` auto-allowing outright) — measured 2026-11-29. An
+    // object with writesRepo:false mints nothing, exactly as null did.
+    expect(roles(["status"])).toEqual({ sub: "status", repoIdx: -1, writesRepo: false, reads: [], writes: [] });
+    expect(roles(["log", "origin/main..HEAD"])).toMatchObject({ sub: "log", writesRepo: false });
+    expect(roles(["diff", "HEAD~2"])).toMatchObject({ sub: "diff", writesRepo: false });
     // A repository named without a tree-writing subcommand is still a read.
     expect(roles(["-C", "/repo", "status"])).toEqual({
       sub: "status", repoIdx: 1, writesRepo: false, reads: [], writes: [],
     });
+  });
+
+  it("what the repository is to the subcommand — mutating vs reporting", () => {
+    // The mutating family mints the repository as a write; the reporting forms
+    // of the SAME verb must not, or every `git stash list` in an out-of-bar
+    // folder costs a grant offer. `gitSubcommandWritesRepo` is the decider.
+    const w = (args: string[]) => gitSubcommandWritesRepo(args[0], args.slice(1));
+    for (const args of [
+      ["checkout", "--", "."], ["checkout", "main"], ["switch", "-c", "x"], ["restore", "."],
+      ["clean", "-fdx"], ["reset", "--hard"], ["stash", "drop"], ["stash"], // bare `stash` pushes
+      ["gc", "--prune=now"], ["branch", "-D", "x"], ["branch", "x"], ["tag", "v1"],
+      ["worktree", "remove", "/tmp/wt"], ["reflog", "expire", "--all"],
+      ["rm", "-r", "dir"], ["add", "."], ["commit", "-m", "x"], ["push", "origin", "main"],
+      ["fetch"], ["pull"], ["merge", "main"], ["rebase"], ["revert", "HEAD"],
+      ["config", "user.name", "x"], ["config", "--unset", "user.name"],
+      ["branch", "-u", "origin/main"], // -u SETS upstream here: the flag is what its verb means
+      ["reflog", "delete", "x"], ["worktree", "add", "/tmp/wt"], ["remote", "remove", "o"],
+    ]) expect(w(args), args.join(" ")).toBe(true);
+    for (const args of [
+      ["status"], ["log", "--oneline"], ["diff", "HEAD~2"], ["show", "HEAD"], ["grep", "needle"],
+      ["clean", "-n"], ["clean", "-dn"], ["commit", "--dry-run"], ["push", "--dry-run", "origin", "main"],
+      ["stash", "list"], ["stash", "show"], ["branch"], ["branch", "-a"], ["branch", "--list", "x"],
+      ["branch", "--contains", "HEAD~2"], ["tag"], ["tag", "-l", "v*"],
+      ["tag", "-v", "v1"], ["branch", "-v"], // verify / verbose-both: reads
+      ["worktree"], ["worktree", "list"], ["remote"], ["remote", "show", "origin"],
+      ["reflog"], ["reflog", "show"], ["bisect"], ["bisect", "log"], ["submodule", "status"],
+      ["config", "--get", "user.name"], ["config", "-l"], ["config", "--global", "user.name", "x"],
+      ["config", "--file", "/tmp/cfg", "user.name", "x"],
+    ]) expect(w(args), args.join(" ")).toBe(false);
+  });
+
+  it("clone names the folder it lays down", () => {
+    // A local source is a read of the tree being copied; the second positional
+    // is the new folder. With one positional the folder lands in the folder the
+    // command runs in, which is the base's job — nothing to mint.
+    expect(roles(["clone", "https://x/y.git", "/out/y"])).toMatchObject({
+      repoIdx: -1, writesRepo: true, reads: [], writes: [2],
+    });
+    expect(roles(["clone", "/local/repo", "./copy"])).toMatchObject({ reads: [1], writes: [2] });
+    expect(roles(["clone", "https://x/y.git"])).toMatchObject({ writesRepo: true, reads: [], writes: [] });
   });
 });

@@ -2191,6 +2191,69 @@ describe("git and tar: the location the subcommand or the mode states reaches th
     }
   });
 
+  it("a mutating verb in a read-granted repo faces the WRITE bar (base)", async () => {
+    // The repository was granted for READING only (the shape `~/.pi` has, and
+    // the shape any `halter.readDirs` entry has). Before the subcommand's verb
+    // was read, the floor saw these as reads of a granted folder and handed them
+    // to the judge with an empty write set — `checkout -- .` discards the whole
+    // working tree, `stash drop` deletes a stash, `branch -D` a branch, and
+    // `reset HEAD~1` moves HEAD: none of them named a location to check.
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".halter-gitrepo-")));
+    store.addAllowed({ readDirs: [repo] });
+    try {
+      for (const verb of ["checkout -- .", "restore .", "stash drop", "branch -D x", "reset HEAD~1", "gc --prune=now"]) {
+        const r = await checkDspaGate(await pd(`cd ${repo} && git ${verb}`), store);
+        expect(r.ok, verb).toBe(false);
+        if (!r.ok) {
+          // `write outside base (<repo>)` — the base-write stop. The repo is
+          // READ-granted, so no read bar can be producing this.
+          expect(r.reason, verb).toContain(repo);
+          expect(r.reason, verb).toContain("write outside base");
+        }
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("the same verb with a location flag mints the repository it writes", async () => {
+    // No `cd` involved: `git -C <repo>` stated the place all along, the mint
+    // just filed it as a read whatever the verb was.
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".halter-gitwt-")));
+    try {
+      const r = await checkDspaGate(await pd(`git -C ${repo} branch -D x`), store);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.reason).toContain(repo);
+        expect(r.reason).toContain(`writes ${path.dirname(repo)}`);
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("the reporting forms of those verbs still pass the floor", async () => {
+    // The bar is the verb's EFFECT, not its name: `git stash list` prints a
+    // stash, `git branch -a` prints branches, and stopping them would train the
+    // operator to approve the prompt without reading it.
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".halter-gitrepo-")));
+    store.addAllowed({ readDirs: [repo] });
+    try {
+      for (const c of [
+        `cd ${repo} && git stash list`,
+        `cd ${repo} && git status`,
+        `git -C ${repo} branch -a`,
+        `git -C ${repo} stash list`,
+        `git -C ${repo} log --oneline`,
+        `git -C ${repo} clean -n`,
+      ]) {
+        expect((await checkDspaGate(await pd(c), store)).ok, c).toBe(true);
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("a commit message file is a read: it stops as a path, not as a write", async () => {
     const r = await checkDspaGate(await pd(`git commit -q -F ${OUT}/msg.txt`), store);
     expect(r.ok).toBe(false);
