@@ -258,7 +258,6 @@ export async function analyzeSegment(seg: BashSegment, cwd: string, cwdKnown = t
 
       if (PIPELINE_RELATIVE_RE1.test(stageFirst) || PIPELINE_RELATIVE_RE2.test(stageFirst)) {
         allStagesSimple = false;
-        continue;
       }
 
       if (!isAllowedCommand(stageCmd)) {

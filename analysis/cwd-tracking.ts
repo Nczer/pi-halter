@@ -577,9 +577,9 @@ const CWD_DEFAULT_COMMANDS = new Set(["ls", "find", "du", "rg", "fd"]);
 // not the heredoc forms (<< / <<<), which carry DATA, not a file target.
 // The target may be glued to the operator (2>/dev/null) or a separate token.
 // Shared with dspa-gate's quote-aware self-write scan (checkRmTargets).
-export const OUT_REDIRECT_RE = /^(\d{0,1}(?:&?>|>&))(.*)$/;
-export const IN_REDIRECT_RE = /^(\d{0,1}<)(?!<)(.*)$/;
-export const BARE_REDIRECT_RE = /^(?:\d{0,1}(?:&?>|>&)|\d{0,1}<)$/;
+export const OUT_REDIRECT_RE = /^(\d*(?:&?>>?|>&))(.*)$/;
+export const IN_REDIRECT_RE = /^(\d*<)(?!<)(.*)$/;
+export const BARE_REDIRECT_RE = /^(?:\d*(?:&?>>?|>&)|\d*<)$/;
 
 /** A `..` that is its OWN path segment — `..`, `../x`, `src/../x` — the only
  *  shape that makes a word's location depend on a parent directory. The clause
@@ -957,7 +957,7 @@ export function baseWriteAccess(seg: BashSegment): boolean {
   let ti = 0;
   while (ti < quotedTokens.length && ENV_ASSIGN_RE.test(quotedTokens[ti].text)) ti++;
   const first = quotedTokens[ti] ? path.basename(quotedTokens[ti].text).toLowerCase() : "";
-  if (seg.hasSubshell || first === "(" || first === "{") return false;
+  if (first.startsWith("(") || first.startsWith("{")) return false;
 
   // Every stage of the pipe resolves operands under the base (same reasoning
   // as baseAccessPath): `cat x | wc -l > out` writes the base, not only the

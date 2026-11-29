@@ -231,12 +231,23 @@ function expandSource(token: QuotedToken, base: string | null, dests: DestInfo[]
     return [record(token.text, null, null, null, "the directory this runs in is not known — content not shown", false)];
   }
 
-  const abs = path.resolve(base, expandTilde(token.text));
+  const rawTarget = token.quoted ? token.text : expandTilde(token.text);
+  const abs = path.resolve(base, rawTarget);
   let paths: string[];
   let note: string | null = null;
   if (token.unquotedGlob && GLOB_RE.test(token.text)) {
     try {
-      paths = [...new Set(fs.globSync(abs).map((m) => fs.realpathSync(m)))];
+      const matched = fs.globSync(abs);
+      const resolvedSet = new Set<string>();
+      for (const m of matched) {
+        if (resolvedSet.size >= MAX_MOVED_FILES + 1) break;
+        try {
+          resolvedSet.add(fs.realpathSync(m));
+        } catch {
+          resolvedSet.add(m);
+        }
+      }
+      paths = [...resolvedSet];
     } catch {
       paths = [];
       note = "glob could not be listed — content not shown";
