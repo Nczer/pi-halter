@@ -43,11 +43,10 @@ export class RuleGenerator {
    * the WHOLE tool (the tier-2 confirmation names the exec risk).
    */
   private static generateToolPrimaryRules(data: ToolPromptData): AllowRules {
-    const grant =
-      (data.gate === "consent" || data.gate === "egress") && data.consentKind
-        ? `${data.tool}:kind:${data.consentKind}`
-        : data.tool;
-    return { toolGrants: [grant] };
+    if (data.gate === "consent" || data.gate === "egress") {
+      return data.consentKind ? { toolGrants: [`${data.tool}:kind:${data.consentKind}`] } : {};
+    }
+    return { toolGrants: [data.tool] };
   }
 
   /**

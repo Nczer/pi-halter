@@ -215,24 +215,18 @@ export const SafetyRule: BashRule = (_req, store, analysis?: CommandAnalysis) =>
     // `FOO=1 rm -rf`. Only the exact, assignment-aware identity can be
     // approved, and that is what getCommandSignature mints and the prompt
     // offers.
+    // Relative-path stages (./node_modules/.bin/npm test, FOO=1 ./tool) must
+    // never inherit unbound or bare-name grants — bind to the segment's
+    // effective base BEFORE the generic inline-assignment branch.
+    if (stageGrantBound[segIdx][stageIdx]) {
+      const base = analysis.effectiveCwds[segIdx];
+      return base !== null && store.hasAllowedBashCwd(sig, base);
+    }
     if (hasInlineAssignment(stageText)) {
       // Exact identity first, then the normal flag-omission prefix rule —
       // `foo=1 ls` covers `FOO=1 ls -la`, while an assignment-only grant
       // (`foo=1`) covers nothing (gate/store.ts refuses the prefix).
       return store.hasAllowedBash(sig) || store.hasAllowedBashPrefix(sig);
-    }
-    // Relative-path stages (./node_modules/.bin/npm test) must never inherit
-    // grants for the bare command name — a repo-shipped executable named npm/pip
-    // would otherwise inherit session-wide `npm *` grants. The ONLY approval
-    // that applies is an exact signature grant bound to this segment's EFFECTIVE
-    // base (the working dir the relative token resolves against, per the same
-    // base the path pipeline checks it under). Binding to the base — not the
-    // session cwd — is what keeps a grant for ./x from covering
-    // `cd /elsewhere && ./x` (a different binary of the same name). Prefix
-    // grants, unbound grants, and grants bound to other bases are all refused.
-    if (stageGrantBound[segIdx][stageIdx]) {
-      const base = analysis.effectiveCwds[segIdx];
-      return base !== null && store.hasAllowedBashCwd(sig, base);
     }
     const deleg = stageDelegated[segIdx][stageIdx];
     if (deleg) {

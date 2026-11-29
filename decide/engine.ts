@@ -13,8 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { decideBash } from "./bash-policy";
 import { decideFile } from "./file-policy";
-import { resolvePathReal } from "../analysis/path-analysis";
-import { expandTilde, under } from "../analysis/path-util";
+import { isPathWarnedResolved, isUnderCwd, resolvePathReal } from "../analysis/path-analysis";
+import { expandTilde } from "../analysis/path-util";
 import type {
   DecideOptions,
   Decision,
@@ -85,8 +85,8 @@ function decideTool(req: ToolRequest, store: Store, modelId: string | null): Dec
     // case for a file directly under `/`. `rememberedDirOf` is the verb for what
     // an approval REMEMBERS, and it refuses a root answer (a grant on `/` is the
     // bar switched off); it is not used to name where a file sits.
-    pd.outsideDir = under(resolved, req.cwd) ? null : path.dirname(resolved);
-    pd.exists = fs.existsSync(resolved);
+    pd.outsideDir = isUnderCwd(resolved, req.cwd) ? null : path.dirname(resolved);
+    pd.exists = isPathWarnedResolved(req.path, resolved).warned ? false : fs.existsSync(resolved);
   }
   return { kind: "prompt", promptData: pd };
 }
