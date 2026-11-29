@@ -65,6 +65,10 @@ export interface DspaFallthrough {
    *  intent pass produced none but stage 1 did — the ledger tag needs it,
    *  because "stage 2 fails while the server is up" is otherwise unmeasurable. */
   judgeFail?: string;
+  /** The §4.2 guard fault that kept this stop standing (`floor-before-verdict`).
+   *  The deciding fact — and until now a line only in the ledger row: `gate.reason`
+   *  is the floor's parse-level complaint, which is not what declined. */
+  guardFault?: string;
   /** L2 (docs/dspa-credential-vouch.md §7): why no judge stage DECIDED this
    *  stop, set where the cascade knows it. The ledger's `judgeSkipped` — the
    *  verdict value alone cannot tell "stage 2 never ran" from "stage 2 said no". */
@@ -537,6 +541,7 @@ async function tryIntentOverMiss(
         verdict,
         stage: verdict ? 2 : null,
         ...(skipped ? { judgeSkipped: skipped } : {}),
+        ...(skipped === "floor-before-verdict" && why ? { guardFault: why } : {}),
         ...(misses.length > 0 ? { missLedger: { misses, guard: why, answered } } : {}),
       },
     };

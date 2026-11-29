@@ -34,6 +34,22 @@ function titleReason(reason: string): string {
 }
 
 /**
+ * A title that already names a token makes the body's bare `· unresolved: $n`
+ * row a second copy of one fact. Rows that carry more — a resolution, an
+ * unknown cwd — stay: they add a location, not the token.
+ */
+function dropTokenInTitle(body: string, title: string): string {
+  if (!body.includes("· unresolved: ")) return body;
+  return body
+    .split("\n")
+    .filter((l) => {
+      const bare = /^· unresolved: (\S+)$/.exec(l);
+      return !(bare && title.includes(bare[1]));
+    })
+    .join("\n");
+}
+
+/**
  * The judge's own word for why a /dspa prompt exists although the floor
  * passed — it becomes the title (`DSPA · <reason>`), because the title is the
  * one line that stays visible when the body scrolls. An operation CATEGORY
@@ -214,10 +230,16 @@ export async function showPrompt(
   // declined to approve (leads the body).
   if (dspa) {
     if (!dspa.gate.ok) {
-      prompt = {
-        ...prompt,
-        title: `DSPA · ${titleReason(dspa.gate.reason)}`,
-      };
+      // The title carries the fact that DECIDED. When a §4.2 guard fault kept
+      // the stop standing over an approving verdict, that fault is the reason
+      // — `gate.reason` is the floor's parse-level complaint, which is not what
+      // declined. Naming the verdict keeps the paradox visible in the one line
+      // that survives the scroll: approved, and still standing.
+      const decided = dspa.guardFault
+        ? `${dspa.verdict?.approve === "approve" ? "judge approved · " : ""}${dspa.guardFault}`
+        : dspa.gate.reason;
+      const title = `DSPA · ${titleReason(decided)}`;
+      prompt = { ...prompt, title, body: dropTokenInTitle(prompt.body, title) };
       if (dspa.verdict) {
         // D10: untrusted-package stop — the judge ran anyway; its verdict is
         // advisory input for the Trust/Yes/No decision, not an auto-allow.
@@ -484,9 +506,12 @@ export async function showPrompt(
             const block = v2
               ? judgeVerdictBlock(v2, 2, verdictNote)
               : `· call again — stage 2 produced no verdict (${judgeFailPhrase(o2) || "no verdict returned"})`;
+            // The retry re-renders the floor body under the same title, so the
+            // title/named-token dedup applies here too.
+            const retryBase = dropTokenInTitle(baseBody, prompt.title);
             return {
               autoAllowed: false,
-              body: baseBody ? `${baseBody}\n\n${block}` : block,
+              body: retryBase ? `${retryBase}\n\n${block}` : block,
               ...(retryWriteDirs.length > 0 ? { writeGrantDirs: retryWriteDirs } : {}),
             };
           },

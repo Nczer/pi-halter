@@ -528,6 +528,22 @@ describe("intent over a miss stop", () => {
     expect(getDspaStats().gate).toBe(1);
   });
 
+  it("the guard fault that kept the stop is carried to the prompt, not only to the row (2026-11-29)", async () => {
+    // The title is the one line that survives the scroll, so it is built from
+    // what DECIDED. Until now the fault text existed only in the ledger row's
+    // `guard`, while the operator read the floor's parse complaint.
+    await run('ln -s /tmp/src "$EXTDIR/$n"', null, verdict({ paths: [] }));
+    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
+    const dspa = vi.mocked(promptFlow.showPrompt).mock.calls[0][3] as unknown as {
+      judgeSkipped?: string;
+      guardFault?: string;
+    };
+    expect(dspa.judgeSkipped).toBe("floor-before-verdict");
+    expect(String(dspa.guardFault)).toContain("unanswerable ($EXTDIR/$n)");
+    // One fact, one text: what the title is built from and what the row records.
+    expect(dspa.guardFault).toBe(unres()[0].guard);
+  });
+
   it("deny / high-risk verdicts keep the stop and count their own kind", async () => {
     await run("cat /Users/u/Strata/design.dxf", null, verdict({ approve: "deny", risk: "high" }));
     expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);

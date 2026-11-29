@@ -54,7 +54,14 @@ vi.mock("../ui/prompt-builder", async (importOriginal) => ({
     // The builder marks which titles are replaceable categories
     // (prompt-builder.ts: genericTitle); a tool prompt's is not.
     ...(decision?.promptData?.type === "bash" ? { genericTitle: true } : {}),
-    body: "B",
+    // `B` plus the real builder's unresolved rows (ui/prompt-builder.ts:409),
+    // so prompt-flow's title/token dedup is asserted against the real shapes.
+    body: [
+      "B",
+      ...((decision?.promptData?.unresolved ?? []) as Array<{ token: string; reason?: string }>).map(
+        (u) => `· unresolved: ${u.token}${u.reason === "base" ? " (unknown cwd)" : ""}`,
+      ),
+    ].join("\n"),
     pathGrantDirs: ["/x/a", "/x/b"],
     resolverDirs: ["/x/a", "/x/b"],
     trustPackages: decision?.promptData?.fetchableForms?.length
@@ -364,6 +371,53 @@ describe("/dspa fall-through", () => {
     };
     await showPrompt(bashDecision(), ctx, store, dspa);
     expect(shownPrompt().title).toBe("DSPA · write outside base (~/.pi/agent/memories)");
+  });
+
+  it("a guard fault standing over an approving verdict is the title (2026-11-29)", async () => {
+    // The paradox belongs on the visible line: the judge approved, and the
+    // floor still stands — because the guard could not anchor the location.
+    const dspa: DspaFallthrough = {
+      gate: { ok: false, stopClass: "outside-base", reason: "write destination unanchored ($n/link)" },
+      verdict: { model: "llama-cpp/qwen", explanation: "E.", approve: "approve", risk: "low", reason: "r", latencyMs: 10, cached: false },
+      stage: 2,
+      judgeSkipped: "floor-before-verdict",
+      guardFault: "unanchored location unanswerable ($n/link)",
+    };
+    await showPrompt(bashDecision(), ctx, store, dspa);
+    expect(shownPrompt().title).toBe("DSPA · judge approved · unanchored location unanswerable ($n/link)");
+  });
+
+  it("a title that names the token drops the body's bare unresolved row; a row carrying more stays", async () => {
+    const d = bashDecision();
+    if (d.kind !== "prompt" || d.promptData.type !== "bash") {
+      throw new Error("harness: a bash prompt decision is expected");
+    }
+    const decision: Decision = {
+      ...d,
+      promptData: {
+        ...d.promptData,
+        needsPathApproval: true,
+        unresolved: [
+          { token: "$n/link", reason: "var" },
+          { token: "$k", reason: "base" },
+          { token: "$m", reason: "var" },
+        ],
+      },
+    };
+    const dspa: DspaFallthrough = {
+      gate: { ok: false, stopClass: "outside-base", reason: "write destination unanchored ($n/link)" },
+      verdict: null,
+      stage: null,
+      guardFault: "unanchored location unanswerable ($n/link); unanchored location unanswerable ($k)",
+    };
+    await showPrompt(decision, ctx, store, dspa);
+    const body = shownPrompt().body;
+    // Both tokens are in the title: the bare row is a copy of it, the
+    // `(unknown cwd)` row adds a fact the title does not carry.
+    expect(body).not.toContain("· unresolved: $n/link");
+    expect(body).toContain("· unresolved: $k (unknown cwd)");
+    // `$m` is nowhere in the title — its row is the only place it appears.
+    expect(body).toContain("· unresolved: $m");
   });
 
   it("gate ok, judge unavailable → `· note` line", async () => {

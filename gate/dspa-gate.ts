@@ -895,7 +895,7 @@ function d7ResolveSentinel(
         ? { kind: "outside", paths: outside, confirmedToken: token }
         : { kind: "inside" };
     }
-    return { kind: "stop", reason: `runtime location unresolvable (${shortenToken(token)})` };
+    return { kind: "stop", reason: `${UNRESOLVABLE_REASON} (${shortenToken(token)})` };
   }
   if (p.startsWith(UNKNOWN_CWD_MARKER)) {
     if (bounds.unbounded) {
@@ -909,7 +909,24 @@ function d7ResolveSentinel(
     const outside = locations.filter((l) => !isInsideBase(l));
     return outside.length > 0 ? { kind: "outside", paths: outside } : { kind: "inside" };
   }
-  return { kind: "stop", reason: "runtime location unresolvable" };
+  return { kind: "stop", reason: UNRESOLVABLE_REASON };
+}
+
+const UNRESOLVABLE_REASON = "runtime location unresolvable";
+
+/**
+ * State the floor's rule, not the parser's limitation. "runtime location
+ * unresolvable" is a capability statement — it reads as a broken parse, and it
+ * never says what is at risk. For a WRITE miss the fact that keeps the stop is
+ * §4.1: an unnameable location is in no write bar (`insideManualWriteBar`), so
+ * intent can carry the why but never the where. The read wording stays — there
+ * the open question really is where the token points, and the guard answers it
+ * per token (3.41 G-a).
+ */
+function nameTheStop(reason: string, fact: MissFact): string {
+  if (fact.role !== "write" || !reason.startsWith(UNRESOLVABLE_REASON)) return reason;
+  const tail = reason.slice(UNRESOLVABLE_REASON.length).trim();
+  return `write destination unanchored ${tail || `(${fact.token})`}`;
 }
 
 /**
@@ -1607,7 +1624,8 @@ export async function checkDspaGate(
       resolvedOutside.push(...r.paths);
       if (r.confirmedToken) confirmedOutside.push({ token: r.confirmedToken, dirs: r.paths });
     } else if (r.kind === "stop") {
-      unresolvedStops.push({ reason: r.reason, fact: unresolvedFact(token, p) });
+      const fact = unresolvedFact(token, p);
+      unresolvedStops.push({ reason: nameTheStop(r.reason, fact), fact });
     }
     // inside → drop
   }

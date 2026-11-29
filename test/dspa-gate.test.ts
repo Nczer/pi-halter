@@ -147,6 +147,23 @@ describe("D7: resolve-then-gate for unbound paths (2026-08-24 log)", () => {
     if (!r.ok) expect(r.reason).toContain("$FOO");
   });
 
+  it("an unanchored WRITE destination names the write, not the parser (2026-11-29)", async () => {
+    // `ln` carries a write operand (analysis/write-roles.ts, WRITE_LAST), so
+    // the floor knows the `$n`-derived target is a WRITE — and the reason says
+    // what the floor forbids (§4.1: an unnameable location is in no write bar,
+    // so intent can carry the why but never the where) instead of reporting a
+    // parse limitation. `mkdir` is in no such table, so it stays a location
+    // question: the role comes from the parse, never from the wording.
+    const w = await checkDspaGate(bashPd('ln -s /tmp/src "/Users/u/ext/$n/link"'), store);
+    expect(w.ok).toBe(false);
+    if (!w.ok) {
+      expect(w.reason).toBe("write destination unanchored (/Users/u/ext/$n/link)");
+      expect((w.misses ?? []).map((m) => [m.token, m.role])).toEqual([["/Users/u/ext/$n/link", "write"]]);
+    }
+    const r = await checkDspaGate(bashPd('mkdir -p "$FOO"'), store);
+    if (!r.ok) expect(r.reason).toBe("runtime location unresolvable ($FOO)");
+  });
+
   it("cd into an outside dir inside a || chain resolves to a concrete stop (2026-08-24 read-only flow)", async () => {
     // The parser tracks cd targets by stat — use a real existing dir so the
     // `||` side runs under a nulled base and emits <unresolved-cwd> paths.
