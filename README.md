@@ -139,7 +139,7 @@ Config is split across focused modules in `config/`:
 | `config/path-rules.ts` | `warnPaths` (credential names — prompt tier), `allowedReadPaths`, `allowedWritePaths`, `registerAllowedReadDirs()` (appends the settings key `halter.readDirs` to the read bar at activation — dirs only, `~` expanded, `/` and relative entries refused) |
 | `config/dangerous-patterns.ts` | `dangerousCommandPatterns`, `dangerousContextPatterns` (regex patterns) |
 | `config/trusted-scripts.ts` | `TRUSTED_PACKAGES` allowlist for `uv run --with`, `isTrustedScriptPath()`, `isTrustedScriptCommand()`, `registryRunDeps()` (the `--with` packages the judge packet names, marked with the allowlist verdict), `uvRunFlags()`/`resolveDepSource()`/`uvFetchFormOk()` (the same scan as grant identity — a run-form signature names its deps and its non-benign options; uv's option classes decide what the umbrella survives) |
-| `config/script-operand.ts` | `findScriptOperand()` — the one file-operand scan (interpreters, direct exec, `uv run`/`deno run`, `npx`/`uvx` package runners, pass-through wrappers) shared by identification and trust |
+| `config/script-operand.ts` | `findScriptOperand()` — the one file-operand scan (interpreters, direct exec, `uv run`/`deno run`, `npx`/`uvx` package runners, test runners whose positional args are the files they run (`vitest run test/x.test.ts`, `pytest tests/x.py`), pass-through wrappers) shared by identification and trust |
 
 ### Read-bar grants (`halter.readDirs`)
 

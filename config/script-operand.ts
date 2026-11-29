@@ -14,8 +14,10 @@
  * wrappers (wrapperCommands — `timeout 60 python3 job.py`, `nice -n5 node
  * job.js`, `env FOO=1 python3 job.py`) and package run forms
  * (FETCH_PKG_FORMS — `npx tsx job.mts`, `uvx python job.py`; plus the
- * local run form `uv run job.py`). For a package run form the package must
- * NAME a runner: `npx eslint a.ts` lints a.ts, it does not execute it —
+ * local run form `uv run job.py`), and a TEST RUNNER names its payload directly
+ * (FILE_ARG_RUNNERS — `vitest run test/x.test.ts`, `pytest tests/x.py`): the
+ * files it is given positionally are the files it runs. For a package run
+ * form the package must NAME a runner: `npx eslint a.ts` lints a.ts, it does not execute it —
  * naming a.ts as the payload would mislabel the packet and over-claim
  * executedScriptPaths ("the floor saw the executed path").
  *
@@ -48,6 +50,32 @@ const RUNNER_NAMES = new Set([
   "bash", "sh", "zsh", "dash", "ksh", "fish",
 ]);
 const RUNNER_STEM_RE = /^(python|pypy|node|ruby|php|lua|perl|deno|bun|jruby|graalvm)[\w.-]*$/;
+
+/**
+ * Commands whose POSITIONAL operands are files they import and EXECUTE —
+ * test runners. Their argv0 is not an interpreter, so `RUNNER_NAMES` cannot
+ * cover them, and the gap was measurable (2026-11-24→29 ledgers): one payload
+ * spelling, `vitest run test/x.test.ts`, produced a verdict in 200 of 201 rows
+ * through the install-tree launcher (`…/.bin/vitest`, a path-like token the scan
+ * already walks) and in only 29 of 60 through `npx vitest` or bare `vitest` — 31
+ * commands ran content the judge never saw, and the D3/D11 conversion never
+ * fired for them at all.
+ *
+ * Membership claims one thing only: "the file named here is executed" — the
+ * property identification, trust and the D19 escalation all key on. A linter
+ * stays out for the reason already stated above (`npx eslint a.ts` lints a.ts,
+ * it does not run it).
+ *
+ * Deliberately NOT folded into `RUNNER_NAMES`: `isRunner` also feeds
+ * `inlineCodeArgIndices`, where a runner's `-c` marks a PROGRAM STRING. For
+ * vitest `-c` is `--config <file>`, so the two roles must stay separate sets.
+ */
+const FILE_ARG_RUNNERS = new Set(["vitest", "jest", "mocha", "pytest", "rspec", "phpunit"]);
+
+/** The subcommand word some of them take before the file list (`vitest run …`,
+ *  `jest watch …`). None can be a payload — no script extension — so skipping
+ *  one only moves the scan onto the real operand. */
+const RUNNER_SUBCOMMANDS = new Set(["run", "test", "watch", "watchall", "ci", "related", "coverage", "bench", "dev"]);
 
 /**
  * Flags that make the payload INLINE (a program string or a module), not a
@@ -104,6 +132,12 @@ function isRunner(name: string): boolean {
   return RUNNER_NAMES.has(name) || RUNNER_STEM_RE.test(name);
 }
 
+/** Does this command execute the file it is given — an interpreter, or a test
+ *  runner whose positional args are the files it imports and runs? */
+function executesFileOperand(name: string): boolean {
+  return isRunner(name) || FILE_ARG_RUNNERS.has(name);
+}
+
 /** A token whose path is built at runtime (`$VAR`, backticks) — not knowable. */
 function isComputed(token: string): boolean {
   return token.includes("$") || token.includes("`");
@@ -138,6 +172,14 @@ function inlineBodyScriptHandoff(
     if (inner?.script) return { token: inner.script.token, index: at };
   }
   return null;
+}
+
+/** Index of the operand list a TEST RUNNER takes: past any flags, and past the
+ *  optional subcommand word (`vitest run …`, `jest watch …`). */
+function fileArgStart(tokens: string[], from: number): number {
+  let j = skipFlagsAndAssignments(tokens, from);
+  while (j < tokens.length && RUNNER_SUBCOMMANDS.has(nameOf(tokens[j]))) j++;
+  return j;
 }
 
 /**
@@ -196,7 +238,8 @@ function scanOperands(
       break;
     }
     // A non-script operand ends the scan (`cat data`, `python3 -m x`). Not so
-    // for a RUNNER, or for a path-like direct exec: there the token is usually
+    // for a command that EXECUTES a file operand (a RUNNER or a test runner),
+    // or for a path-like direct exec: there the token is usually
     // the VALUE of an option whose arity the tables do not know
     // (`node --import jiti/register job.mts`, `ruby -I lib job.rb`,
     // `…/.bin/vite-node --flag x /tmp/x.mts`), and the file the run loads sits
@@ -204,7 +247,7 @@ function scanOperands(
     // ruling on a bare `node …` (2026-10-31 probe: an .mts operand after
     // `--import jiti/register` was never identified). `first` (the trust
     // operand) stays the first positional either way.
-    if (isRunner(verb) || launcher) continue;
+    if (executesFileOperand(verb) || launcher) continue;
     break;
   }
   if (!first && !script) return null;
@@ -270,7 +313,7 @@ export function findScriptOperand(tokens: string[], depth = 0): ScriptOperand | 
         break;
       }
       if (j >= tokens.length) return null;
-      if (isRunner(nameOf(tokens[j]))) {
+      if (isRunner(nameOf(tokens[j])) || FILE_ARG_RUNNERS.has(nameOf(tokens[j]))) {
         wrappers.push(`${cmd} run`);
         i = j + 1;
         continue;
@@ -284,6 +327,15 @@ export function findScriptOperand(tokens: string[], depth = 0): ScriptOperand | 
     // resolves its own operand.
     if (isRunner(cmd)) return scanOperands(tokens, i + 1, wrappers, false, cmd, depth);
 
+    // A test runner (`vitest run test/x.test.ts`, `pytest tests/x.py`): argv0 is
+    // no interpreter, but the files it imports and runs ARE its positional args,
+    // after an optional subcommand word.
+    if (FILE_ARG_RUNNERS.has(cmd)) {
+      const j = fileArgStart(tokens, i + 1);
+      if (j >= tokens.length) return null;
+      return scanOperands(tokens, j, wrappers, false, cmd, depth);
+    }
+
     // Package run forms (`npx tsx job.mts`, `uvx python job.py`, `npm exec
     // tsx job.mts`). Only a package that names a runner hands off to a file.
     const forms = FETCH_PKG_FORMS[cmd];
@@ -296,8 +348,16 @@ export function findScriptOperand(tokens: string[], depth = 0): ScriptOperand | 
         if (j >= tokens.length) return null;
       }
       const pkg = stripPkgVersion(nameOf(tokens[j])); // `tsx@5` → tsx, `@scope/t` kept
-      if (!isRunner(pkg)) return null; // `npx eslint a.ts` lints a.ts, does not run it
+      if (!executesFileOperand(pkg)) return null; // `npx eslint a.ts` lints a.ts, does not run it
       wrappers.push(cmd);
+      if (FILE_ARG_RUNNERS.has(pkg)) {
+        // A packaged test runner (`npx vitest run test/x.test.ts`): the hop
+        // cannot re-enter on `pkg` because the token may carry a version
+        // (`tsx@5`), so its operand list is located here instead.
+        const k = fileArgStart(tokens, j + 1);
+        if (k >= tokens.length) return null;
+        return scanOperands(tokens, k, wrappers, false, pkg, depth);
+      }
       i = j + 1;
       continue;
     }

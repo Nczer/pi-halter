@@ -232,6 +232,10 @@ export function isSafeSubcommand(segment: string): boolean {
 export const wrapperCommands = new Set([
   "xargs", "watch", "timeout", "parallel", "env", "nice", "ionice", "stdbuf", "sudo",
   "nohup", "setsid",
+  // `time` runs the command in-process and passes its argv through. Without
+  // it the whole scan lost the payload: `time python3 tools/build.py` named no
+  // script (2026-11-29 ledger probe), while the same run without `time` did.
+  "time",
 ]);
 
 /** Shell interpreters used by find -exec and similar constructs. */

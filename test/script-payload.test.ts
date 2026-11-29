@@ -188,6 +188,37 @@ describe("wrapped run forms (identification walks past wrappers)", () => {
     expect(p("watch -n 5 bash job.sh")).toBe(path.join(tmp, "job.sh"));
     expect(p("xargs -I{} python3 job.py {}")).toBe(path.join(tmp, "job.py"));
     expect(p("FOO=1 python3 job.py")).toBe(path.join(tmp, "job.py"));
+    // `time` runs its command in-process: a pass-through wrapper like the rest.
+    expect(p("time python3 job.py")).toBe(path.join(tmp, "job.py"));
+  });
+
+  it("a test runner names the file it executes, in every spelling that runs it", () => {
+    // One payload, several spellings (2026-11-24→29 ledgers): the install-tree
+    // launcher (`…/.bin/vitest test/x.test.ts`) was content-judged 200 of 201
+    // times while `npx vitest` and bare `vitest` reached a verdict only 29 of
+    // 60 — the same file ran unjudged because argv0 was spelled short.
+    expect(p("vitest run test/x.test.ts")).toBe(path.join(tmp, "test/x.test.ts"));
+    expect(p("vitest test/x.test.ts")).toBe(path.join(tmp, "test/x.test.ts"));
+    expect(p("npx vitest run test/x.test.ts")).toBe(path.join(tmp, "test/x.test.ts"));
+    expect(p("npx --no-install vitest run test/x.test.ts")).toBe(path.join(tmp, "test/x.test.ts"));
+    expect(p("timeout 300 npx vitest run test/x.test.ts")).toBe(path.join(tmp, "test/x.test.ts"));
+    expect(p("uv run pytest tests/x.py")).toBe(path.join(tmp, "tests/x.py"));
+    expect(p("pytest tests/x.py")).toBe(path.join(tmp, "tests/x.py"));
+    expect(p("rspec spec/x.rb")).toBe(path.join(tmp, "spec/x.rb"));
+    expect(p("jest --watchType all src/x.test.js")).toBe(path.join(tmp, "src/x.test.js"));
+    // A runner with no file operand names nothing.
+    expect(p("vitest run")).toBeNull();
+    expect(p("npm test")).toBeNull();
+  });
+
+  it("a runner option's VALUE can be named as the payload — stated, not discovered", () => {
+    // These commands' option arity is not in any table, so `--config <file>`
+    // names the config as the payload. That is honest for a runner (it imports
+    // and runs the config); `-c <file>` aborts instead because `-c` is an
+    // INLINE_CODE_FLAGS member for interpreters. Pinned so the difference is a
+    // documented shape rather than a surprise in a future packet.
+    expect(p("vitest run --config vitest.config.ts")).toBe(path.join(tmp, "vitest.config.ts"));
+    expect(p("vitest run -c vitest.config.ts")).toBeNull();
   });
 
   it("a non-runner package does not execute its file operand", () => {

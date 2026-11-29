@@ -715,9 +715,11 @@ export const cases: TestCase[] = [
   { cmd: "until false; do cat a; done", simple: true, unsafe: false, decision: "auto-allow", desc: "until loop all safe" },
 
   // ═══════════════════════════════════════════════════════════
-  // time prefix (not in allowlist → prompts)
+  // time prefix (not in allowlist → prompts). `time` IS a pass-through wrapper
+  // (2026-11-29), so the inner program is visible to every verb-keyed consumer:
+  // the write in `time rm` reads as unsafe, the read in `time cat` does not.
   // ═══════════════════════════════════════════════════════════
-  { cmd: "time rm file.txt", simple: false, unsafe: false, decision: "prompt", desc: "time rm (not in allowlist, prompts on safe default)" },
+  { cmd: "time rm file.txt", simple: false, unsafe: true, decision: "prompt", desc: "time rm (wrapper unwrapped: the inner write is seen)" },
   { cmd: "time cat file.txt", simple: false, unsafe: false, decision: "prompt", desc: "time cat (not in allowlist, prompts on safe default)" },
 
   // ═══════════════════════════════════════════════════════════

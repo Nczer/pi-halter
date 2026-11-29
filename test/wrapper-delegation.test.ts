@@ -148,9 +148,14 @@ describe("setsid and nohup are wrappers", () => {
       expect(a.risk.severity, cmd).toBe("high");
       expect(a.risk.reasons.join(" | "), cmd).toContain("wrapper running write operation");
     }
-    // The still-open class: a word outside the table is invisible to both
-    // layers at once (`time git push` stays null). The table is shared.
-    expect((await analyzeCommand("time git push", cwd)).risk.severity).toBeNull();
+    // `time` joined the table 2026-11-29 for exactly this reason: the payload
+    // scan lost `time python3 job.py` to the same blindness (it names no program,
+    // so nothing verb-keyed sees the run). A word OUTSIDE the table is still
+    // invisible to both layers at once — the class stands, this word left it.
+    expect((await analyzeCommand("time git push", cwd)).risk.severity).toBe("medium");
+    expect(
+      (await analyzeCommand("time rm file.txt", cwd)).risk.reasons.join(" | "),
+    ).toContain("wrapper running write operation");
   });
 
   it("a detached launch of a script is not auto-allowable on the wrapper name", async () => {
