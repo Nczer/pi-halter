@@ -77,7 +77,7 @@ function toolCallReply(args: Record<string, unknown>): AssistantMessage {
 interface CapturedCall {
   model: Model<any>;
   context: Context;
-  options: { signal?: AbortSignal; apiKey?: string; headers?: Record<string, string>; toolChoice?: string } | undefined;
+  options: { signal?: AbortSignal; apiKey?: string; headers?: Record<string, string>; toolChoice?: string; reasoning?: string } | undefined;
 }
 
 /** Fake stream: pushes start → toolcall_start → done (or error, matching
@@ -744,6 +744,67 @@ describe("judge call", () => {
     expect(r.failReason).toBe("bad-args");
     expect(r.reason).toContain('{"example":"test"}');
     expect(r.reason).toContain("stop=stop");
+  });
+
+  it("bad-args carries the reply diagnostic — an empty call says what came instead", async () => {
+    // The 2026-11-24→29 ledger's whole bad-args class: `{}` with a clean stop,
+    // sub-second. `stop=stop/stop` alone cannot tell a reasoning phase that
+    // closed the call empty from a zero-token answer, so both shared one tally
+    // for five days. The parts and the token counts are what separate them.
+    const r = await judge({ ...baseInput, command: "du -sh" }, {
+      ...baseOpts,
+      uncached: true,
+      stream: fixedStream(
+        () =>
+          assistantMsg(
+            [
+              { type: "thinking", thinking: "Deleting the whole release directory is risky because" },
+              { type: "toolCall", id: "1", name: "report_verdict", arguments: {} as never },
+            ],
+            "stop",
+            undefined,
+            { rawStopReason: "stop", usage: usageOf(641, 610) },
+          ),
+        [],
+      ),
+    });
+    expect(r.failReason).toBe("bad-args");
+    expect(r.reason).toContain("{} ");
+    expect(r.reason).toContain("parts=thinking,toolCall");
+    expect(r.reason).toContain("out=641");
+    expect(r.reason).toContain("think=610");
+    expect(r.reason).toContain("called=report_verdict(0 args)");
+  });
+
+  it("the retry asks without a reasoning phase (the empty-call shape, 2026-11-29)", async () => {
+    // Re-sampling the same decode produced the same empty call 13 times, so
+    // attempt 2 changes the shape instead of the moment. `thinking: "off"` must
+    // reach the stream options as NO reasoning field — the presence of the
+    // field is what pi turns into `enable_thinking: true` on a chat-template
+    // server, so an omitted one is the only way to ask for no reasoning.
+    const calls: CapturedCall[] = [];
+    let n = 0;
+    const r = await judge({ ...baseInput, command: "rm -rf ./out" }, {
+      ...baseOpts,
+      uncached: true,
+      stream: fixedStream(
+        () =>
+          ++n === 1
+            ? assistantMsg(
+                [{ type: "toolCall", id: "1", name: "report_verdict", arguments: {} as never }],
+                "stop",
+                undefined,
+                { rawStopReason: "stop", usage: usageOf(512, 500) },
+              )
+            : toolCallReply(VERDICT),
+        calls,
+      ),
+    });
+    expect(calls.length).toBe(2);
+    expect(calls[0].options?.reasoning).toBe("low");
+    expect(calls[1].options?.reasoning).toBeUndefined();
+    expect(r.approve).toBe("approve");
+    expect(r.attempts).toBe(2);
   });
 
   it("retries once a verdict-less reply — the second sample usually lands", async () => {

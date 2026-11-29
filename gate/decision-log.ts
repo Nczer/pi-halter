@@ -590,8 +590,8 @@ export interface JudgeLogEntry {
   error?: JudgeFailReason;
   // kind: "infra" — the normalized sub-reason (JudgeResult.reason, ≤400ch):
   // "timeout" / "no-tool-call: <reply diagnostic>" / "truncated: <same>" /
-  // "bad-args: {…} stop=<stop>/<finish_reason>" / "bad-args: asked-user:
-  // {…}" / "call-failed: <msg>". The diagnostic (replyDiag in judge.ts) is
+  // "bad-args: {…} <reply diagnostic>" / "bad-args: asked-user: {…} <same>" /
+  // "call-failed: <msg>". The diagnostic (replyDiag in judge.ts) is
   // what makes a no-verdict line countable by CAUSE, not just by class —
   // `stop=…/length` is a budget, `/stop` with prose is a prompt or
   // engine-parse problem, and they must not share one tally.

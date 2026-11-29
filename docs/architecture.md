@@ -646,7 +646,19 @@ The verdict arrives only as the tool call, so the call is required on the wire �
 OpenAI-shaped wires and Mistral, `any` on Anthropic, Google and Bedrock, `auto`
 for an unmapped api, where an unknown value 400s or silently no-ops). Forcing the
 call removes the prose-reply class; it cannot repair a call that opens and closes
-with empty arguments, which stays `bad-args`.
+with empty arguments, which stays `bad-args`. A `bad-args` line therefore carries
+the same reply diagnostic as the other verdict-less classes (`replyDiag`: parts,
+output/reasoning tokens, the call the model did make) — 13 of 14 ledgered rows were
+a bare `{}` with a clean `stop` in under a second, which is a decode SHAPE, not a
+token budget, and `stop=stop/stop` alone could not tell them apart for five days.
+So the automatic one-retry (`judge()`) re-asks attempt 2 with the reasoning phase
+OFF instead of re-sampling the shape that just failed. It reaches the wire on the
+affected model: its compat is `chat-template` with `enable_thinking: $var
+thinking.enabled`, which pi resolves to `!!reasoning` — so "off" is an explicit
+false, not an omitted field. `judgmentCacheKey` keys on the thinking level,
+so an off-shape verdict is never served to a thinking-on request — and the honest
+cost is that a retry verdict is drawn one notch weaker than configured, in exchange
+for the alternative of no verdict at all.
 A floor stop that reaches the prompt is advisory (D16): the judge runs both
 stages and renders the verdict in the prompt — the stop stands (a miss stop
 may already have been cleared by the guarded intent pass, never a bar).

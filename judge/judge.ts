@@ -592,9 +592,10 @@ function enumMember(v: unknown, members: ReadonlySet<string>): string | null {
  * a real verdict — which is then LRU-cached (keyed on model + operation
  * bytes, so re-prompted or edited operations never reuse a stale verdict).
  *
- * One retry, after `JUDGE_RETRY_DELAY_MS`, for a failure a fresh call can
- * plausibly fix: a reply that arrived but carried no usable verdict
- * (`no-tool-call` / `bad-args` / `truncated`) and a transport error
+ * One retry — re-sampled AND with the reasoning phase turned off — after
+ * `JUDGE_RETRY_DELAY_MS`, for a failure a fresh call can plausibly fix: a
+ * reply that arrived but carried no usable verdict (`no-tool-call` /
+ * `bad-args` / `truncated`) and a transport error
  * (`call-failed`). The sampling three are what temperature 1 produces — the
  * 2026-10-16 wire replay got 88/88 valid calls from the SAME packet, prompt,
  * schema and sampling that produced a logged failure, so the second sample is
@@ -618,7 +619,23 @@ export async function judge(input: JudgmentInput, opts: JudgeOptions): Promise<J
   // before the operator sees a prompt. The 1500ms floor keeps a retry
   // meaningful even when the first attempt ran long.
   const capMs = opts.capMs ?? JUDGE_RESPONSE_CAP_MS;
-  const second = await judgeOnce(input, { ...opts, capMs: Math.max(1500, capMs - first.latencyMs) });
+  // The retry also changes the DECODE SHAPE, not just the moment: the
+  // 2026-11-24→11-29 judge ledger's 14 `bad-args` rows are 13 × `{} stop=stop/stop`
+  // returning in 0.2–0.8s. Sub-second on an engine that prefills ~1-3k tok/s and
+  // decodes ~100 tok/s is not a token budget — it is the reasoning phase closing
+  // the call with nothing in it. Re-sampling the same shape buys the same shape,
+  // so attempt 2 asks for no reasoning phase at all. It reaches the wire for the
+  // affected model (`chat-template` compat, `enable_thinking: $var thinking.enabled`
+  // → `!!reasoning`, so "off" sends `enable_thinking: false`, not a missing field).
+  // `judgmentCacheKey` includes the thinking level, so this verdict is cached under
+  // its own "off" key and never served to a thinking-on request. The honest cost:
+  // a retry verdict is drawn one notch weaker than the configured level — but the
+  // alternative it replaces is no verdict at all, which is a bare prompt.
+  const second = await judgeOnce(input, {
+    ...opts,
+    capMs: Math.max(1500, capMs - first.latencyMs),
+    thinking: "off",
+  });
   second.attempts = 2;
   if (second.failReason) second.reason = `${second.reason} attempts=2`;
   return second;
@@ -823,10 +840,16 @@ async function judgeOnce(input: JudgmentInput, opts: JudgeOptions): Promise<Judg
     // and no channel to the operator, so this is a failed judgment — labelled
     // `asked-user:` so the prompt defect stays countable in the ledger.
     if (!("approve" in args) && ("question" in args || "options" in args)) {
-      return fail("bad-args", `asked-user: ${JSON.stringify(args).slice(0, 200)}`);
+      return fail("bad-args", `asked-user: ${JSON.stringify(args).slice(0, 200)} ${replyDiag(reply)}`);
     }
+    // The diagnostic here is the whole point (2026-11-29): 13 of 14 ledgered
+    // bad-args rows are an empty `{}`, and `stop=stop/stop` alone cannot tell
+    // an empty reasoning phase from a zero-token answer from an adapter that
+    // dropped the arguments — three opposite fixes sharing one tally. The
+    // infra doc in gate/decision-log.ts has promised this diagnostic since it
+    // was written; the two bad-args paths were the only ones that never sent it.
     if (explanation === "" || risk === null || approve === null) {
-      return fail("bad-args", `${JSON.stringify(args).slice(0, 200)} ${stopTag(reply)}`);
+      return fail("bad-args", `${JSON.stringify(args).slice(0, 200)} ${replyDiag(reply)}`);
     }
     const reason = typeof args.reason === "string" ? sanitizeText(args.reason) : "";
     const exp = sentenceCut(explanation, EXPLANATION_MAX_CHARS);
