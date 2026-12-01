@@ -201,6 +201,14 @@ function extractCommandArgPairs(node: TSNode): { text: string; node: TSNode }[] 
       continue;
     }
 
+    // Process substitution (`<(sed -n '/pat/,$p' file)`) feeds a /dev/fd/N
+    // pipe to the outer command; its inner command is already visited in
+    // `commandNodes` with its own cmdName and nonFileArgIndices. Flattening
+    // its inner words into the outer command (`diff`) strips away `sed`/`grep`
+    // pattern filtering and turns regexes like `/server-context.cpp/,$p` into
+    // bogus outside-base paths (2026-11-29 decisions.jsonl #117).
+    if (child.type === "process_substitution") continue;
+
     // Recurse (e.g., command substitution in args) — the pair keeps the
     // subtree root as its node (runtime-expansion checks walk the subtree).
     for (let j = 0; j < child.childCount; j++) {
@@ -1066,6 +1074,8 @@ export interface BashSegment {
    * branch's runtime cwd, e.g. `case $z in a) cd /etc;; b) cd /tmp;; esac; cat x`).
    */
   conditionalBranch?: boolean;
+  /** Direct enclosing `do_group` node id (for same-iteration var resolution). */
+  loopBlockId?: number;
   /**
    * Depth of enclosing `( )` subshell nodes (0 = top level). A subshell runs
    * in a child process: a cd inside it sets only the subshell's local base,
@@ -1178,6 +1188,7 @@ function extractSegmentsFromNode(
   // subshells in `( V=a ); ( cat $V )` sit at the same depth and must not
   // merge into one scope — only an ancestor scope feeds a reference.
   const scopeStack: number[] = [];
+  const loopBlockStack: number[] = [];
   // Depth of enclosing conditional branch bodies (see BashSegment.conditionalBranch).
   let branchDepth = 0;
   // Depth of enclosing function bodies. A body runs only when the function is
@@ -1192,6 +1203,7 @@ function extractSegmentsFromNode(
     if (branchDepth > 0) seg.conditionalBranch = true;
     if (subshellDepth > 0) seg.subshellDepth = subshellDepth;
     if (scopeStack.length > 0) seg.scope = [...scopeStack];
+    if (loopBlockStack.length > 0 && branchDepth === 0) seg.loopBlockId = loopBlockStack[loopBlockStack.length - 1];
     segments.push(seg);
   };
 
@@ -1432,7 +1444,11 @@ function extractSegmentsFromNode(
   const handlers: Map<string, Handler> = new Map([
     ["program", splitOnOp],
     ["list", splitOnOp],
-    ["do_group", splitOnOp],
+    ["do_group", (n) => {
+      loopBlockStack.push(n.id);
+      splitOnOp(n);
+      loopBlockStack.pop();
+    }],
     ["else_clause", splitOnOp],
     ["elif_clause", splitOnOp],
     ["compound_statement", splitOnOp],
@@ -1503,12 +1519,15 @@ function extractSegmentsFromNode(
           if (stmtParent.child(i + 1)?.type !== "&") {
             const m = n.text.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
             if (m) {
+              const isCondOp = stmtParent.child(i - 1)?.type === "&&" || stmtParent.child(i - 1)?.type === "||";
               assignments.push({
                 name: m[1], value: m[2], at: segments.length,
                 scope: [...scopeStack],
-                ...(fnDepth > 0 || MAY_NOT_RUN_CONTAINERS.has(stmtParent.type) ||
-                  stmtParent.child(i - 1)?.type === "&&" || stmtParent.child(i - 1)?.type === "||"
+                ...(fnDepth > 0 || MAY_NOT_RUN_CONTAINERS.has(stmtParent.type) || isCondOp
                   ? { mayNotRun: true }
+                  : {}),
+                ...(stmtParent.type === "do_group" && !isCondOp && fnDepth === 0 && branchDepth === 0
+                  ? { loopBlockId: stmtParent.id }
                   : {}),
               });
             }
@@ -1752,7 +1771,7 @@ const RG_ONLY_VALUE_FLAGS = new Set([
  * /"). -f / --file switches the grammar: its value IS a file (pattern file
  * — stays path-checked), and every later non-flag argument is a plain file.
  */
-function searchPatternArgIndices(cmdName: string, args: string[]): Set<number> {
+export function searchPatternArgIndices(cmdName: string, args: string[]): Set<number> {
   const idxs = new Set<number>();
   let patternSeen = false;
   let filePatterns = false;
@@ -2701,12 +2720,24 @@ export async function parseCommand(
             scanBody(arg, cmdNode, prog);
           }
 
-          if (isPathCandidate(arg, hasExpansion)) {
+          // curl `@<file>` / `field=@<file>` / `--data-binary=@<file>` reads the named
+          // local file (e.g. `-d @.env`, `-F f=@~/.ssh/id_rsa`). Strip the `@` marker
+          // so the path and credential bars see it instead of letting `@` hide it.
+          let effectiveArg = arg;
+          let curlAtFile = false;
+          if (prog === "curl") {
+            const atMatch = /^(?:[^=]+=@|@)(.+)$/.exec(arg);
+            if (atMatch && atMatch[1] && atMatch[1] !== "-" && !URL_PATTERN.test(atMatch[1])) {
+              effectiveArg = atMatch[1];
+              curlAtFile = true;
+            }
+          }
+          if (curlAtFile || isPathCandidate(effectiveArg, hasExpansion)) {
             // For flag values (--file=/path), resolve the value, not the flag itself.
             // isPathCandidate already accepts these; match its extraction logic.
-            const resolveArg = arg.startsWith("-") && arg.includes("=")
-              ? arg.slice(arg.indexOf("=") + 1)
-              : arg;
+            const resolveArg = effectiveArg.startsWith("-") && effectiveArg.includes("=")
+              ? effectiveArg.slice(effectiveArg.indexOf("=") + 1)
+              : effectiveArg;
             mintArgWord(words, resolveArg, argNode, hasExpansion, writeIdx.has(ai));
           }
         }

@@ -57,6 +57,8 @@ const ALLOW_TABLE: readonly AllowEntry[] = [
   ["groups"], ["uptime"], ["tty"], ["tput"],
   // Disk / process inspection (read-only)
   ["df"], ["du"], ["free"], ["ps"], ["pgrep"], ["pidof"],
+  ["ss", "-K / --kill forcibly closes sockets"],
+  ["nvidia-smi", "mutating GPU flags (-pm/-pl/-r/-c/-lgc/-mig/--gpu-reset)"],
   // Command lookup
   ["which"],
   ["command", "-p runs the named command (command -p rm)"],

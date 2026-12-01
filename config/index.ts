@@ -10,5 +10,5 @@ export { unconditionallySafeCommands, isAllowedCommand, isSafeSubcommand, pathAw
 export { allowedReadPaths, allowedWritePaths, warnPaths, registerAllowedReadDirs } from "./path-rules";
 export { dangerousCommandPatterns, dangerousContextPatterns } from "./dangerous-patterns";
 export { isTrustedScriptPath, isTrustedScriptCommand, registryRunDeps, resolveDepSource, uvRunFlags, uvFetchFormOk, type RegistryDep, type UvRunDep, type UvRunOption, type UvRunFlags, type UvDepFlag } from "./trusted-scripts";
-export { findScriptOperand, type ScriptOperand, type ScriptCandidate } from "./script-operand";
+export { findScriptOperand, isShellNoexec, type ScriptOperand, type ScriptCandidate } from "./script-operand";
 export { DECISION_LOG_ENABLED } from "./logging";

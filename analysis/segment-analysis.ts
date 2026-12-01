@@ -1,6 +1,7 @@
 import path from "node:path";
 import {
   isAllowedCommand,
+  isShellNoexec,
   dangerousCommandPatterns,
   dangerousContextPatterns,
   isTrustedScriptCommand,
@@ -176,8 +177,9 @@ function analyzeDelegated(
     }
   }
 
-  // Shell/script interpreters — arbitrary code execution.
-  if (SHELL_INTERPRETERS.has(cmd) || SCRIPT_INTERPRETERS.has(cmd)) {
+  // Shell/script interpreters — arbitrary code execution (exempt `-n`/`--noexec`
+  // syntax-check-only invocations, which never execute the script).
+  if ((SHELL_INTERPRETERS.has(cmd) && !isShellNoexec(tokenizeSegment(tail))) || SCRIPT_INTERPRETERS.has(cmd)) {
     acc.hasDanger = true;
     acc.severity = "high";
     addReason(acc, `[Pattern] ${cmd} (shell/script interpreter execution)`);

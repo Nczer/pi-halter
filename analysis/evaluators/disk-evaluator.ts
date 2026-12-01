@@ -1,6 +1,9 @@
 import { EvaluationBuilder } from "./builder";
 import { EvalCache, EvaluatorResult, RiskEvaluator } from "./types";
 import { getFirstWord } from "../segment-helpers";
+import { tokenizeSegment } from "../tokenizer";
+import { skipEnvPrefixes } from "../../config";
+import { searchPatternArgIndices } from "../bash-parser";
 
 // ── Disk command handlers ──
 
@@ -32,11 +35,17 @@ const ROOT_SCANNERS = new Set(["find", "grep", "egrep", "fgrep", "rg", "ag", "lo
  * Returns the scanner name, or null.
  */
 export function rootScanTarget(segment: string): string | null {
-  const words = segment.trim().split(/\s+/);
-  const cmd = words[0]?.split("/").pop()?.toLowerCase() ?? "";
+  const words = tokenizeSegment(segment);
+  const start = skipEnvPrefixes(words);
+  const cmd = words[start]?.split("/").pop()?.toLowerCase() ?? "";
   if (!ROOT_SCANNERS.has(cmd)) return null;
-  for (const w of words.slice(1)) {
-    if (w === "/") return cmd;
+  const args = words.slice(start + 1);
+  const skip = (cmd === "grep" || cmd === "egrep" || cmd === "fgrep" || cmd === "rg" || cmd === "ag")
+    ? searchPatternArgIndices(cmd === "ag" ? "rg" : cmd, args)
+    : null;
+  for (let i = 0; i < args.length; i++) {
+    if (skip?.has(i)) continue;
+    if (args[i] === "/") return cmd;
   }
   return null;
 }

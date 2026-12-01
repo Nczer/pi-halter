@@ -58,6 +58,10 @@ export interface ShellAssignment {
    *  head, the tail of `&&` / `||`. Its value is one CANDIDATE for the name,
    *  never the value (see visibleAssignments). */
   mayNotRun?: boolean;
+  /** Enclosing `do_group` node id when the write sits directly inside a loop
+   *  body; a reference inside the SAME `do_group` after this write sees it
+   *  unconditionally (if the loop ran 0 times, the reference never runs either). */
+  loopBlockId?: number;
 }
 
 /** A reference the analysis could not statically bind. */
@@ -126,6 +130,19 @@ function globBaseDir(v: string): string {
 const NON_PATH_PARAM_SINGLE = new Set(["?", "!", "$", "#"]);
 const NON_PATH_PARAM_NAME = /^(SECONDS|LINENO|RANDOM|pipestatus)$/;
 
+/** Pure integer literal or pure arithmetic expansion `$((...))` (no command
+ *  substitution, no `/`, no `..` possible in bash's integer result). */
+const PURE_INT_RE = /^-?\d+$/;
+const PURE_ARITH_RE = /^\$\(\([^`$()]+\)\)$/;
+
+function isNumericOrArithValue(raw: string): boolean {
+  let v = raw.trim();
+  if (v.length >= 2 && ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"')))) {
+    v = v.slice(1, -1);
+  }
+  return PURE_INT_RE.test(v) || PURE_ARITH_RE.test(v);
+}
+
 /** Parse a `${NAME}` / `${NAME:-default}` expression (balanced braces).
  *  Other ${…} forms (arithmetic, ${#x}, …) → null. */
 function parseVarExpr(v: string, start: number): { name: string; def: string | null; end: number } | null {
@@ -168,6 +185,13 @@ function resolveRef(
 ): SubResult {
   const values = assignments.get(name);
   if (values && values.length === 1) return resolveValue(values[0], depth + 1, assignments, homeStatic);
+  // Multi-assigned loop counter (e.g. `i=0` + `i=$((i+1))`): every assignment
+  // provably evaluates to an integer (no `/` or `..`), so substituting a
+  // bounded placeholder digit keeps static directory prefixes like `/tmp/dry-$i.ini`
+  // anchored while `globCollapsed` prevents strict-literal misuse (e.g. `cd`).
+  if (values && values.length > 1 && values.every(isNumericOrArithValue)) {
+    return { kind: "literal", value: "0", globCollapsed: true };
+  }
   if (def !== null) return resolveValue(def, depth + 1, assignments, homeStatic);
   // Bare `$HOME` / `${HOME}` with no local assignment: the same closed set the
   // parser resolves in PATH position (HOME_TOKEN_RE / expandHomeToken) and the
@@ -205,6 +229,9 @@ function resolveValue(raw: string, depth: number, assignments: Map<string, strin
     return { kind: "literal", value: expandTilde(val) };
   }
   if (val === "") return null;
+  if (PURE_ARITH_RE.test(val)) {
+    return { kind: "literal", value: "0", globCollapsed: true };
+  }
   if (val.startsWith("$(") && /^\$\((.*)\)$/s.test(val)) {
     if (isCwdLocalSubstitution(val.slice(2, -1))) return { kind: "cwdLocal" };
     return null; // other substitutions — runtime value
@@ -345,29 +372,34 @@ export function visibleAssignments(
     while (k > 0 && isScopePrefix(child, segments[k - 1]?.scope ?? [])) k--;
     return k;
   };
+  const refLoopBlockId = segments[refIdx]?.loopBlockId;
   interface Live { value: string; cond: boolean; seq: number }
   const writes = new Map<string, Live[]>();
   assignments.forEach((a, seq) => {
     const scope = a.scope ?? [];
     if (!isScopePrefix(scope, chain)) return;
     if (a.at > (scope.length === chain.length ? refIdx : forkAt(scope.length))) return;
+    const sameLoopBlock = a.loopBlockId !== undefined && a.loopBlockId === refLoopBlockId;
+    const cond = a.mayNotRun === true && !sameLoopBlock;
     const list = writes.get(a.name);
-    if (list) list.push({ value: a.value, cond: a.mayNotRun === true, seq });
-    else writes.set(a.name, [{ value: a.value, cond: a.mayNotRun === true, seq }]);
+    if (list) list.push({ value: a.value, cond, seq });
+    else writes.set(a.name, [{ value: a.value, cond, seq }]);
   });
   // Latest VISIBLE write per name, in the records' document order.
   const lastSeq = new Map<string, number>();
-  for (const [name, ws] of writes) lastSeq.set(name, ws[ws.length - 1].seq);
+  const allNumeric = new Set<string>();
+  for (const [name, ws] of writes) {
+    lastSeq.set(name, ws[ws.length - 1].seq);
+    if (ws.length > 0 && ws.every((w) => isNumericOrArithValue(w.value))) {
+      allNumeric.add(name);
+    }
+  }
   // A value that references another name was written AT ITS OWN SITE, but the
   // substitution below happens against the REFERENCE's map — so the referenced
-  // name's value is only the same one if nothing wrote it after this write.
-  // Otherwise the resolver would paste in a later value: `B=T; A=$B;
-  // ( B=SUB; cd $A )` threads the cd into a directory the shell never entered,
-  // and `A=p$B; ( B=/etc; cd $A )` invents a value for what bash left unset.
-  // Refusing to pin is the sound half of evaluating the dataflow forward; a
-  // name whose every visible write precedes this one is pinned exactly (4.5.0).
+  // name's value is only the same one if nothing wrote it after this write
+  // (or every write to that name is numeric/arithmetic, e.g. a loop counter `i`).
   const pinnable = (w: Live) =>
-    referencedVars(w.value).every((n) => (lastSeq.get(n) ?? -1) <= w.seq);
+    referencedVars(w.value).every((n) => (lastSeq.get(n) ?? -1) <= w.seq || allNumeric.has(n));
   const m = new Map<string, string[]>();
   for (const [name, ws] of writes) {
     // Document order. An unconditional write ends the story: every value

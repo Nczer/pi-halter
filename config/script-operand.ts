@@ -92,6 +92,25 @@ const INLINE_CODE_FLAGS = new Set([
   "-c", "--command", "-m", "--module", "-e", "--eval", "-p", "--print", "-r", "-",
 ]);
 
+/** True when a shell interpreter segment has `-n` / `--noexec` (syntax check
+ *  only — bash/sh parses the file without executing any command). */
+export function isShellNoexec(tokens: string[]): boolean {
+  const start = skipEnvPrefixes(tokens);
+  if (start >= tokens.length) return false;
+  const cmd = nameOf(tokens[start]);
+  if (!SHELL_INTERPRETERS.has(cmd)) return false;
+  for (let i = start + 1; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === "--") break;
+    if (!t.startsWith("-") || t === "-") break;
+    if (t === "--noexec") return true;
+    if (t.startsWith("--")) continue;
+    // Short flag cluster (`-n`, `-nv`, `-xn`): stop if `-c` is present (inline string)
+    if (t.includes("n")) return true;
+  }
+  return false;
+}
+
 /** uv run-form options that take a value — ONE arity table, in bash-patterns
  *  (skipping an option's own value is what keeps the operand findable in
  *  `uv run --color never python3 job.py`). */
@@ -325,7 +344,10 @@ export function findScriptOperand(tokens: string[], depth = 0): ScriptOperand | 
     // `bun job.ts`). Checked before the package run forms so a local runner
     // that also has an `x` form (`bun job.ts` vs `bun x tsx job.ts`) still
     // resolves its own operand.
-    if (isRunner(cmd)) return scanOperands(tokens, i + 1, wrappers, false, cmd, depth);
+    if (isRunner(cmd)) {
+      if (SHELL_INTERPRETERS.has(cmd) && isShellNoexec(tokens.slice(i))) return null;
+      return scanOperands(tokens, i + 1, wrappers, false, cmd, depth);
+    }
 
     // A test runner (`vitest run test/x.test.ts`, `pytest tests/x.py`): argv0 is
     // no interpreter, but the files it imports and runs ARE its positional args,

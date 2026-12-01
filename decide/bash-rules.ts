@@ -223,6 +223,11 @@ export const SafetyRule: BashRule = (_req, store, analysis?: CommandAnalysis) =>
       return base !== null && store.hasAllowedBashCwd(sig, base);
     }
     if (hasInlineAssignment(stageText)) {
+      // `IFS= read -r line` / `IFS=';' read -r -a ARR` is idiomatic bash; allow
+      // a literal IFS= prefix specifically on the read builtin (never on other cmds).
+      if (/^IFS=(?:''|""|'[^'$`]*'|"[^"$`]*"|[^\s$`]*)\s+read(?:\s|$)/.test(stageText.trim())) {
+        return true;
+      }
       // Exact identity first, then the normal flag-omission prefix rule —
       // `foo=1 ls` covers `FOO=1 ls -la`, while an assignment-only grant
       // (`foo=1`) covers nothing (gate/store.ts refuses the prefix).

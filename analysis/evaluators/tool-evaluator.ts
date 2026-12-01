@@ -41,7 +41,29 @@ const SED_E_CMD_RE = /(?:^|[;\n{])\s*(?:\d+|\/(?:\\.|[^/])*\/|\$)?\s*!?\s*e(?:\s
 function hasSedExecCommand(segment: string): boolean {
   const tokens = tokenizeSegment(segment);
   if (tokens.some(t => SED_S_EXEC_RE.test(t))) return true;
-  const args = tokens.slice(1);
+  for (const script of sedScriptTexts(segment)) {
+    if (SED_S_EXEC_RE.test(script) || SED_E_CMD_RE.test(script)) return true;
+  }
+  return false;
+}
+
+/**
+ * GNU sed `w <file>` / `W <file>` (write the pattern space to a file, creating
+ * or TRUNCATING it) and `r <file>` / `R <file>` (splice a file into the
+ * output): the target file is named INSIDE the script, so it never reaches the
+ * path analysis (`sed -n '1w /etc/cron.d/x' a.txt` analysed as a plain read of
+ * a.txt, measured 2026-12-01). Statements are read one at a time (`;`, `}` and
+ * newlines separate them) behind an optional address, so a `w` sitting in an
+ * s-command's own text (`s/ w x//`) is not mistaken for the command.
+ * The s-command's `w` FLAG (`s/a/b/w out`) is the other spelling.
+ */
+const SED_W_STMT_RE = /^(?:\d+|\$|\/(?:\\.|[^/])*\/|%.+%|!\S+!)?!?\s*[wWrR]\s+\S/;
+const SED_S_W_FLAG_RE = /^s(.)(?:\\.|(?!\1)).*\1(?:\\.|(?!\1)).*\1[gipI0-9]*w\s+\S/;
+
+/** Each sed program text on the command line, flags stripped. */
+function sedScriptTexts(segment: string): string[] {
+  const args = tokenizeSegment(segment).slice(1);
+  const out: string[] = [];
   for (const idx of sedScriptArgIndices(args)) {
     let script = args[idx] ?? "";
     if (script.startsWith("--expression=")) script = script.slice("--expression=".length);
@@ -49,9 +71,17 @@ function hasSedExecCommand(segment: string): boolean {
       const eIdx = script.indexOf("e");
       if (eIdx > 0 && eIdx < script.length - 1) script = script.slice(eIdx + 1);
     }
-    if (SED_S_EXEC_RE.test(script) || SED_E_CMD_RE.test(script)) return true;
+    out.push(script);
   }
-  return false;
+  return out;
+}
+
+function hasSedWriteCommand(segment: string): boolean {
+  return sedScriptTexts(segment).some((script) =>
+    script.split(/[;\n{}]/).some((stmt) => {
+      const s = stmt.trim();
+      return SED_W_STMT_RE.test(s) || SED_S_W_FLAG_RE.test(s);
+    }));
 }
 
 /**
@@ -121,6 +151,7 @@ const TOOL_HANDLERS: Array<{ match: (seg: ToolSegment) => boolean; reason: strin
   { match: (s) => s.firstWord === "rg" && isRgPreWrite(s.text), reason: "rg --pre with write operation" },
   { match: (s) => s.firstWord === "sed" && tokenizeSegment(s.text).slice(1).some(t => SED_SCRIPT_FILE_FLAG_RE.test(t)), reason: "sed -f (script file can execute commands and write files)" },
   { match: (s) => s.firstWord === "sed" && hasSedExecCommand(s.text), reason: "sed s///e (executes replacement as a shell command)" },
+  { match: (s) => s.firstWord === "sed" && hasSedWriteCommand(s.text), reason: "sed w <file> / r <file> (touches a file named inside the script)" },
   // awk is on the allow table, so its exec/write forms must be visible without
   // the table (mirrors the sed rules above — same flag-vs-program split).
   { match: (s) => awkVariants.has(s.firstWord) && dangerousAwkFlags.test(stripQuotedStrings(s.text)), reason: "awk -i inplace (rewrites the file in place)" },
@@ -159,6 +190,19 @@ const TOOL_HANDLERS: Array<{ match: (seg: ToolSegment) => boolean; reason: strin
   // Archive operations
   { match: (s) => ["tar", "zip", "unzip", "gzip", "gunzip"].includes(s.firstWord),
     reason: "tar/zip/unzip/gzip/gunzip (archive operations)" },
+
+  // ss -K / --kill forcibly terminates sockets (read-only `ss -ltnp` stays safe)
+  { match: (s) => s.firstWord === "ss" && s.rest.some((t) =>
+      t === "--kill" || (t.startsWith("-") && !t.startsWith("--") && t.includes("K"))
+    ),
+    reason: "ss -K/--kill (forcibly closes sockets)" },
+
+  // nvidia-smi state-changing GPU flags/subcommands (read-only queries stay safe)
+  { match: (s) => s.firstWord === "nvidia-smi" && s.rest.some((t) =>
+      /^(?:-pm|-pl|-c|-r|-lgc|-rgc|-lmc|-rmc|-ac|-rac|-mig|-e|-p|-gtt|-rmt|--persistence-mode|--power-limit|--compute-mode|--gpu-reset|--lock-gpu-clocks|--reset-gpu-clocks|--lock-memory-clocks|--reset-memory-clocks|--applications-clocks|--reset-applications-clocks|--drain|--gom|--ecc-config|--reset-ecc-errors)(?:=|$)/i.test(t) ||
+      /^(?:mig|boost-slider|vgpu|drain|conf-compute|power-hint)$/i.test(t)
+    ),
+    reason: "nvidia-smi (mutating GPU configuration/reset)" },
 ];
 
 /**
