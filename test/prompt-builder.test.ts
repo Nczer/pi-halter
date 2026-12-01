@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { buildPrompt, pdTargetLabel, summarizePrompt } from "../ui/prompt-builder";
+import { buildPrompt, pdTargetLabel, shortenSig, summarizePrompt } from "../ui/prompt-builder";
 import { createStore } from "../gate/store";
 import type {PromptDecision, BashPromptData, FilePromptData} from "../decide/types";
 
@@ -1411,5 +1411,30 @@ describe("file prompt: $HOME paths render as ~/", () => {
     const prompt = buildPrompt(fileDecision({ outsideDir: "/etc/ssh", resolved: "/etc/ssh/sshd_config", filePath: "/etc/ssh/sshd_config" }));
     expect(prompt.body).toBe("/etc/ssh/sshd_config");
     expect(prompt.alwaysLabel).toBe("Read /etc/ssh/*");
+  });
+});
+
+// ── The command label keeps the program, drops the values (display only) ───
+
+describe("a long env prefix compacts in the Always label", () => {
+  const LONG_ENV = "RUN=v(1|2) COMBOS=A1|A2|B1|B2|B3|C1|C2|C3|C4|C5 OUT=/tmp/out bash run.sh";
+
+  it("ellipsizes the values and keeps the program", () => {
+    expect(shortenSig(LONG_ENV)).toBe("RUN=… COMBOS=… OUT=… bash run.sh");
+  });
+
+  it("falls back to the tail plus (+env) when the tail itself is long", () => {
+    expect(shortenSig("FOO=1 npm test -- --filter=a -- --filter=b -- --filter=c -- --filter=d"))
+      .toBe("npm test -- --filter=a -- --filter=b -- --filter (+env)");
+  });
+
+  it("leaves a short signature alone", () => {
+    expect(shortenSig("bash run.sh")).toBe("bash run.sh");
+  });
+
+  it("is the label only — the grant it names is the full signature", () => {
+    const prompt = buildPrompt(bashDecision({ needsCommandApproval: true, signatures: [LONG_ENV] }));
+    expect(prompt.alwaysLabel).toBe("RUN=… COMBOS=… OUT=… bash run.sh *");
+    expect(prompt.tier2Everything.body).toContain(`${LONG_ENV} *`);
   });
 });

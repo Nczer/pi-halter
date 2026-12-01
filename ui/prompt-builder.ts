@@ -3,6 +3,7 @@ import type {PromptDecision, PromptData, BashPromptData, FilePromptData, ToolPro
 
 import { formatBashCommand, isTmuxCommand } from "./tmux-render";
 import { dirGrantLabel, dirListBody, shortenHomePath } from "./path-display";
+import { executedScriptPaths } from "../analysis/script-payload";
 import { isUnresolvedMarker, shortenToken } from "../analysis/path-util";
 import { isGlobUnverified, globUnverifiedToken } from "../analysis/credentials";
 import type { ResolutionMap } from "../judge/path-resolver";
@@ -90,6 +91,24 @@ export function pdTargetLabel(pd: PromptData): string {
  * One-line "why did this prompt" summary (the useful half of PromptData).
  * Used by the decision log (decision-log.ts).
  */
+/** Compact display form of a bash signature: collapses huge `K=V` env prefixes
+ *  (`RUN=... COMBOS="A1|...|C2" OUT=... bash` → `RUN=… bash`) while keeping the
+ *  program name intact. Display-only — grants still match the full signature. */
+export function shortenSig(sig: string, max = 56): string {
+  if (sig.length <= max) return sig;
+  const parts = sig.split(/\s+/);
+  let i = 0;
+  while (i < parts.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[i])) i++;
+  if (i > 0) {
+    const tail = parts.slice(i).join(" ");
+    const envNames = parts.slice(0, i).map((p) => p.split("=")[0] + "=…").join(" ");
+    const compact = `${envNames} ${tail}`;
+    if (compact.length <= max) return compact;
+    return `${tail.slice(0, Math.max(12, max - 8))} (+env)`;
+  }
+  return sig.slice(0, max - 1) + "…";
+}
+
 export function summarizePrompt(decision: PromptDecision): string {
   const p = decision.promptData;
   if (p.type === "tool") {
@@ -106,7 +125,7 @@ export function summarizePrompt(decision: PromptDecision): string {
     // Relative-path tools are named via their cwd-bound grant identity.
     if (p.needsCommandApproval) {
       const named = p.signatures.length > 0
-        ? p.signatures.slice(0, 3).join(",")
+        ? p.signatures.slice(0, 3).map((sig) => shortenSig(sig)).join(",")
         : (p.relativeToolIds?.length ? `${p.relativeToolIds.slice(0, 3).map(r => r.sig).join(",")} (unlisted)` : "(unlisted)");
       parts.push(`cmd ${named}`);
     }
@@ -438,6 +457,13 @@ function buildBashPrompt(
   if (segments.length > 1 && segments.some(isTmuxCommand)) {
     body += `${formatBashCommand(command, nonAllowedSet, segments)}\n`;
   }
+  // Show executed local script(s) concisely so the operator immediately sees
+  // which file the command runs (and that the judge reviewed).
+  const execScripts = data.analysis ? executedScriptPaths(data.analysis, cwd) : [];
+  if (execScripts.length > 0) {
+    const shown = execScripts.slice(0, 2).map(shortenHomePath).join(", ");
+    body += `· script: ${shown}${execScripts.length > 2 ? ` (+${execScripts.length - 2})` : ""}\n`;
+  }
   if (credentialRule) {
     if (isGlobUnverified(credentialRule)) {
       body += `⚠️ unverified glob: ${globUnverifiedToken(credentialRule)}\n`;
@@ -480,7 +506,7 @@ function buildBashPrompt(
   // one location is named once ("6 dirs under X/ +2 more"). Display-only —
   // pathGrantDirs still carries every dir, and tier-2 lists them all.
   const alwaysLabel = (needsCommandApproval && (commandSigs.length > 0 || relToolIds.length > 0))
-    ? [...commandSigs.map(s => s + " *"), ...relToolIds.map(r => r.sig + " (this cwd)")].join(", ")
+    ? [...commandSigs.map(s => shortenSig(s) + " *"), ...relToolIds.map(r => shortenSig(r.sig) + " (this cwd)")].join(", ")
     : (needsAnyPathApproval ? dirGrantLabel(pathGrantDirs, writeDirs) : "");
   const alwaysPathsLabel = hasBoth && pathGrantDirs.length > 0
     ? dirGrantLabel(pathGrantDirs, writeDirs)
