@@ -48,6 +48,29 @@ export const DELETE_WALK_CAP = 4096;
 const GLOB_CHARS_RE = /[*?[{]/;
 /** A value only the shell knows at run time. */
 const COMPUTED_RE = /[$`]/;
+/** Shell PID expansion (`$$` or `${$}`), which always expands to digits only. */
+const SHELL_PID_RE = /\$\$|\$\{\$\}/g;
+
+/**
+ * True when a delete target contains `$$` (numeric shell PID) and NO other
+ * runtime expansion, glob, or `..` traversal, and resolves strictly inside
+ * a temp dir (`inTempZone`). Such a target (`/tmp/noexec-probe-$$`, or
+ * `noexec-probe-$$` under `/tmp`) can only ever name one entry inside temp
+ * scratch and cannot traverse out of it.
+ */
+export function resolveSafePidTempTarget(raw: string, base: string | null): string | null {
+  if (!SHELL_PID_RE.test(raw)) return null;
+  SHELL_PID_RE.lastIndex = 0;
+  const sample = raw.replace(SHELL_PID_RE, "12345");
+  if (COMPUTED_RE.test(sample) || GLOB_CHARS_RE.test(sample)) return null;
+  if (sample.includes("..")) return null;
+  if (!path.isAbsolute(sample) && base === null) return null;
+  const resolved = path.resolve(base ?? "/", sample);
+  if (!inTempZone(resolved)) return null;
+  // Must be strictly inside a temp dir, never the temp root itself.
+  if (allowedWritePaths.some((d) => !!d && path.resolve(d) === resolved)) return null;
+  return resolved;
+}
 
 /** Commands that delete by name, and the verbs a mass form can carry. */
 const DELETE_VERBS = new Set(["rm", "rmdir", "unlink", "truncate"]);
@@ -270,11 +293,19 @@ function massFormReason(words: string[], fedByXargs: boolean): string | null {
   return null;
 }
 
+/** Optional resolution hook for D12-confirmed delete targets (session store). */
+export interface AssessDeletesOptions {
+  /** Resolve a computed token (e.g. `$WINEPREFIX`) to concrete dirs ONLY when
+   *  the caller has confirmed the token AND verified every target dir is in
+   *  the write bar. */
+  resolveConfirmed?: (token: string) => string[] | null;
+}
+
 /**
  * Scan the command's delete operands. `segments` carry their own effective
  * base, so `cd out && rm -rf *` counts `out`, not the session cwd.
  */
-export function assessDeletes(segments: DeleteSegment[]): DeleteScale {
+export function assessDeletes(segments: DeleteSegment[], opts?: AssessDeletesOptions): DeleteScale {
   const operands: DeleteOperand[] = [];
   const absolute: string[] = [];
   let entries = 0;
@@ -312,14 +343,61 @@ export function assessDeletes(segments: DeleteSegment[]): DeleteScale {
       if (!pastFlags && a.startsWith("-") && a !== "-") continue;
       const raw = unquote(a);
       if (/^(?:\d*[<>]|[<>])/.test(raw)) continue; // redirection residue
-      const computed = COMPUTED_RE.test(raw) || quotedTildeOf(raw);
-      const glob = !computed && GLOB_CHARS_RE.test(raw);
+      const safePidTemp = !quotedTildeOf(raw) ? resolveSafePidTempTarget(raw, base) : null;
+      const confirmedTargets = !safePidTemp && !quotedTildeOf(raw) && COMPUTED_RE.test(raw)
+        ? opts?.resolveConfirmed?.(raw) ?? null
+        : null;
+      const computed = !safePidTemp && !confirmedTargets && (COMPUTED_RE.test(raw) || quotedTildeOf(raw));
+      const glob = !computed && !safePidTemp && !confirmedTargets && GLOB_CHARS_RE.test(raw);
       // A pure tilde is deterministic ($HOME) — expand it, as the gate does.
       const written = !quotedTildeOf(raw) && (raw === "~" || raw.startsWith("~/")) ? expandTilde(raw) : raw;
       const op: DeleteOperand = {
         cmd: "rm", raw, resolved: "", recursive: segRecursive, glob, computed,
         entries: -1, capped: false, outsideTemp: 0,
       };
+      if (safePidTemp) {
+        op.resolved = safePidTemp;
+        op.entries = 1;
+        op.outsideTemp = 0;
+        operands.push(op);
+        entries += 1;
+        continue;
+      }
+      if (confirmedTargets && confirmedTargets.length > 0) {
+        let totalEntries = 0;
+        let totalOutside = 0;
+        let anyCapped = false;
+        let rejected = false;
+        for (const targetDir of confirmedTargets) {
+          if (
+            isRootLevelTarget(targetDir) ||
+            (!inTempZone(targetDir) && (base === null || targetDir === base || escapesAboveBase(targetDir, base)))
+          ) {
+            reject(op, `delete target unsafe (${raw.slice(0, 40)})`);
+            rejected = true;
+            break;
+          }
+          const reach = operandReach(targetDir, false, segRecursive);
+          if (!reach.countable) {
+            reject(op, `delete reach uncountable (${raw.slice(0, 40)})`);
+            rejected = true;
+            break;
+          }
+          totalEntries += reach.entries;
+          totalOutside += inTempZone(targetDir) ? 0 : reach.entries;
+          anyCapped ||= reach.capped;
+        }
+        if (rejected) continue;
+        op.resolved = confirmedTargets[0];
+        op.entries = totalEntries;
+        op.outsideTemp = totalOutside;
+        op.capped = anyCapped;
+        operands.push(op);
+        entries += totalEntries;
+        outsideTemp += totalOutside;
+        capped ||= anyCapped;
+        continue;
+      }
       if (computed) {
         reject(op, `delete target not static (${raw.slice(0, 40)})`);
         continue;

@@ -79,7 +79,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {PromptData, StopClass} from "../decide/types";
-import type { Store } from "./store";
+import { normalizeTrustedHost, type Store } from "./store";
 import { analyzeCommand } from "../analysis/command-analysis";
 import { resolveOpaqueRefs } from "../analysis/var-resolution";
 import { expandTilde, shortenToken, staticPrefixOf, OPAQUE_VAR_DIR, UNKNOWN_CWD_MARKER, under, isUnresolvedPath, isUnresolvedMarker, rememberedDirOf } from "../analysis/path-util";
@@ -93,7 +93,7 @@ import { credentialAccreditation } from "./accreditation";
 import { cdBaseBounds, baseWriteAccess, OUT_REDIRECT_RE, BARE_REDIRECT_RE } from "../analysis/cwd-tracking";
 import { rootScanTarget } from "../analysis/evaluators/disk-evaluator";
 import { getDelegatedCommand, segmentFetchPackage, segmentFetchOptionsOk } from "../analysis/segment-helpers";
-import { operativeTokens, staticRootOf, unquote as cleanToken } from "../analysis/delete-scale";
+import { assessDeletes, operativeTokens, resolveSafePidTempTarget, staticRootOf, unquote as cleanToken } from "../analysis/delete-scale";
 import { judgeReleasableShape } from "../analysis/risk-classes";
 import { tokenizeSegment, splitOnPipe } from "../analysis/tokenizer";
 import {
@@ -163,6 +163,10 @@ export type DspaGateResult =
        *  symlink escape, a store path, or a write to a credential file — those
        *  stop as they always did, with no offer. */
       accreditDir?: string;
+      /** Host-scoped egress trust: concrete non-loopback egress hostnames
+       *  resolved from the command (`github.com`, etc.). Absent when any egress
+       *  destination is unprovable/opaque (fail closed). */
+      trustHosts?: string[];
     };
 
 /**
@@ -327,10 +331,14 @@ export function hasFileScriptOutsideCwd(pd: PromptData): boolean {
   const analysis = pd.analysis;
   const realCwd = resolvePathReal(expandTilde(pd.cwd), "/");
   for (let i = 0; i < analysis.parsedSegments.length; i++) {
-    const seg = analysis.parsedSegments[i]?.text.trim() ?? "";
-    if (!seg) continue;
-    const sp = scriptFilePathInSegment(seg, analysis.effectiveCwds[i] ?? pd.cwd);
-    if (sp && !isUnderCwd(sp, pd.cwd, realCwd)) return true;
+    const base = analysis.effectiveCwds[i] ?? pd.cwd;
+    const stages = analysis.stageTexts?.[i]?.length ? analysis.stageTexts[i] : [analysis.parsedSegments[i]?.text ?? ""];
+    for (const raw of stages) {
+      const seg = raw.trim();
+      if (!seg) continue;
+      const sp = scriptFilePathInSegment(seg, base);
+      if (sp && !isUnderCwd(sp, pd.cwd, realCwd)) return true;
+    }
   }
   return false;
 }
@@ -354,10 +362,10 @@ export function hasFileScriptOutsideCwd(pd: PromptData): boolean {
 const PKG_RUN_FORMS: Record<string, ReadonlySet<string> | "all" | "except-fetch"> = {
   npx: "all", // inherently run-a-package (fetches on miss — the judge sees the name)
   uvx: "all",
-  npm: new Set(["run", "exec", "x", "test", "start", "stop", "restart"]),
-  pnpm: new Set(["run", "dlx", "exec", "x", "test", "start", "stop", "restart"]),
-  yarn: new Set(["run", "dlx", "x", "test", "start", "stop", "restart"]),
-  uv: new Set(["run", "x"]),
+  npm: new Set(["run", "exec", "x", "test", "start", "stop", "restart", "ls", "list", "root", "prefix", "version", "bin"]),
+  pnpm: new Set(["run", "dlx", "exec", "x", "test", "start", "stop", "restart", "ls", "list", "root", "bin", "version"]),
+  yarn: new Set(["run", "dlx", "x", "test", "start", "stop", "restart", "list", "bin", "version"]),
+  uv: new Set(["run", "x", "version"]),
   bun: "except-fetch", // `bun <script>` interpreter form: all but fetch verbs
 };
 
@@ -537,6 +545,10 @@ function stageEgress(stage: string): { token: string; kind: EgressKind } | null 
   // normalizeCmdName: `"ssh"`, `\ssh`, `/usr/bin/ssh` are all `ssh` to the shell.
   const first = normalizeCmdName(oper[0] ?? "");
   if (!first) return null;
+  // Pure version/help probes (`curl --version`, `npm -v`, `ssh -V`) never talk
+  // to a network remote.
+  const rest = oper.slice(1);
+  if (rest.length === 1 && /^--?(?:version|help)$|^-v$/i.test(rest[0])) return null;
   if (isPkgRunForm(first, oper)) return null; // D8 run forms — judged on their own rules
   const sub = gitNetworkSubcommand(oper);
   if (sub) {
@@ -674,6 +686,249 @@ function isLoopbackHost(hostWithPort: string): boolean {
  * from the parent environment without appearing as a URL can't be built
  * from this command alone (scheme://$VAR still surfaces as a URL here).
  */
+/** Extract hostname from a git/ssh remote URL (`https://h/…`, `ssh://u@h/…`, `git@h:org/repo`, `user@h:/abs/path`). */
+function remoteUrlHost(url: string): string | null {
+  const s = url.trim();
+  if (!s || /[$`\s]/.test(s)) return null;
+  const scheme = s.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]+)/);
+  if (scheme) return normalizeTrustedHost(scheme[1]);
+  // SCP-style remote with explicit user@: `user@host:path` (including `/abs/path`)
+  const scpUser = s.match(/^[A-Za-z0-9._-]+@(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._-]*):/);
+  if (scpUser) return normalizeTrustedHost(scpUser[1]);
+  // SCP-style remote without user@: `host:rel/path` (never a local path or Windows drive)
+  const scp = s.match(/^([A-Za-z0-9][A-Za-z0-9._-]*):[^/\\]/);
+  if (scp && !s.startsWith("/") && !s.startsWith("./") && !s.startsWith("../") && scp[1].length > 1) {
+    return normalizeTrustedHost(scp[1]);
+  }
+  return null;
+}
+
+/** Walk up from `startDir` to locate `.git/config` (handles worktrees where `.git` is a gitdir file).
+ *  Returns all configured remote URLs (`url` and, for `push`, `pushurl`) so a
+ *  malicious `pushurl` can never hide behind a trusted `url`. */
+function readGitRemoteUrls(startDir: string, remoteName: string, includePushUrl: boolean): string[] | null {
+  let dir = path.resolve(startDir);
+  for (let depth = 0; depth < 24; depth++) {
+    const dotGit = path.join(dir, ".git");
+    try {
+      const st = fs.statSync(dotGit);
+      let gitDir = dotGit;
+      if (st.isFile()) {
+        const ptr = fs.readFileSync(dotGit, "utf-8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+        if (!ptr) return null;
+        gitDir = path.resolve(dir, ptr);
+        // Worktrees store remotes in the common dir when `commondir` exists.
+        const commonPath = path.join(gitDir, "commondir");
+        if (fs.existsSync(commonPath)) {
+          const rel = fs.readFileSync(commonPath, "utf-8").trim();
+          if (rel) gitDir = path.resolve(gitDir, rel);
+        }
+      }
+      const cfgPath = path.join(gitDir, "config");
+      if (!fs.existsSync(cfgPath)) return null;
+      const cfg = fs.readFileSync(cfgPath, "utf-8");
+      const escaped = remoteName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const secRe = new RegExp(`\\[remote\\s+"${escaped}"\\]([\\s\\S]*?)(?=\\n\\[|$)`, "g");
+      const urls: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = secRe.exec(cfg)) !== null) {
+        const body = m[1];
+        for (const line of body.split(/\r?\n/)) {
+          const um = line.match(/^\s*(url|pushurl)\s*=\s*(.+)$/i);
+          if (!um) continue;
+          const key = um[1].toLowerCase();
+          if (key === "pushurl" && !includePushUrl) continue;
+          const val = um[2].trim();
+          if (val) urls.push(val);
+        }
+      }
+      return urls.length > 0 ? urls : null;
+    } catch {
+      /* keep walking up */
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+const SSH_OPAQUE_FLAGS = new Set(["-J", "-F", "-L", "-R", "-D", "-W", "-S", "-o"]);
+const SSH_VALUE_FLAGS = new Set(["-B", "-b", "-c", "-E", "-e", "-I", "-i", "-l", "-m", "-O", "-p", "-Q", "-w"]);
+const SCP_OPAQUE_FLAGS = new Set(["-J", "-F", "-S", "-o"]);
+const SCP_VALUE_FLAGS = new Set(["-c", "-i", "-l", "-P"]);
+const SFTP_OPAQUE_FLAGS = new Set(["-J", "-F", "-S", "-D", "-o"]);
+const SFTP_VALUE_FLAGS = new Set(["-B", "-b", "-c", "-i", "-l", "-P", "-R", "-s"]);
+const RSYNC_OPAQUE_FLAGS = new Set(["-e", "--rsh", "--rsync-path", "--daemon", "--config"]);
+const RSYNC_VALUE_FLAGS = new Set([
+  "--port", "--bwlimit", "--exclude", "--include", "--files-from",
+  "--exclude-from", "--include-from", "--log-file", "--temp-dir", "-T",
+  "--address", "--sockopts", "--timeout", "--contimeout", "--chmod", "--chown",
+]);
+
+/**
+ * Resolve every concrete egress hostname a bash command contacts, or `null`
+ * if any egress stage has an unprovable/opaque destination (fail closed).
+ * Used to check `store.hasTrustedHost` and to offer `Trust host: <host>`.
+ */
+export function egressTargetHosts(
+  command: string,
+  segments: string[],
+  cwd: string,
+  effectiveCwds?: Array<string | null>,
+): string[] | null {
+  const hosts = new Set<string>();
+  const httpHosts = destinationHosts(command, segments);
+  if (httpHosts === null) return null;
+  for (const h of httpHosts) {
+    const norm = normalizeTrustedHost(h);
+    if (!norm) return null;
+    hosts.add(norm);
+  }
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx];
+    const segBase = effectiveCwds?.[idx] ?? cwd;
+    for (const stage of splitOnPipe(seg)) {
+      const oper = operativeWords(tokenizeSegment(stage));
+      const first = normalizeCmdName(oper[0] ?? "");
+      if (!first || isPkgRunForm(first, oper)) continue;
+      if (goCargoFetchForm(oper)) return null;
+      const gitSub = gitNetworkSubcommand(oper);
+      if (gitSub) {
+        // Parse git global flags (`-C dir`, `--git-dir=...`) and subcommand args.
+        // Fail closed on `-c` / `--config-env` / `--exec-path` because they can
+        // rewrite remote URLs (`url.*.insteadOf`) or override `core.sshCommand`.
+        let repoDir = segBase;
+        let subIdx = 1;
+        while (subIdx < oper.length) {
+          const w = cleanToken(oper[subIdx]);
+          if (w === "-c" || w.startsWith("-c") || w === "--config-env" || w.startsWith("--config-env=") || w === "--exec-path" || w.startsWith("--exec-path=")) {
+            return null;
+          }
+          if (w === "-C" && subIdx + 1 < oper.length) {
+            const next = cleanToken(oper[subIdx + 1]);
+            if (/[$`]/.test(next)) return null;
+            repoDir = path.resolve(repoDir, expandTilde(next));
+            subIdx += 2;
+            continue;
+          }
+          if (w.startsWith("-")) {
+            if ((w === "--git-dir" || w === "--work-tree") && subIdx + 1 < oper.length) subIdx += 2;
+            else subIdx++;
+            continue;
+          }
+          break;
+        }
+        const rawSubArgs = oper.slice(subIdx + 1).map(cleanToken);
+        const subArgs: string[] = [];
+        for (let k = 0; k < rawSubArgs.length; k++) {
+          const w = rawSubArgs[k];
+          if (!w) continue;
+          if (w === "--") {
+            for (let m = k + 1; m < rawSubArgs.length; m++) if (rawSubArgs[m]) subArgs.push(rawSubArgs[m]);
+            break;
+          }
+          // Subcommand flags that override transport or target repo URL → fail closed.
+          if (
+            w === "--repo" || w.startsWith("--repo=") ||
+            w === "--receive-pack" || w.startsWith("--receive-pack=") ||
+            w === "--upload-pack" || w.startsWith("--upload-pack=") ||
+            w === "-u"
+          ) {
+            return null;
+          }
+          // Skip value-bearing push/fetch options so their values aren't mistaken for remotes.
+          if (w === "-o" || w === "--push-option" || w === "--refmap" || w === "--depth" || w === "--shallow-since" || w === "--shallow-exclude") {
+            k++;
+            continue;
+          }
+          if (w.startsWith("-")) continue;
+          subArgs.push(w);
+        }
+        let found = false;
+        for (const a of subArgs) {
+          const h = remoteUrlHost(a);
+          if (h) {
+            hosts.add(h);
+            found = true;
+          }
+        }
+        if (!found) {
+          if (gitSub === "clone") return null; // clone without a parseable URL/remote
+          const remoteName = subArgs[0] && !/[$`:\\/]/.test(subArgs[0]) ? subArgs[0] : "origin";
+          if (repoDir && !isUnresolvedPath(repoDir)) {
+            const urls = readGitRemoteUrls(repoDir, remoteName, gitSub === "push");
+            if (!urls || urls.length === 0) return null;
+            for (const url of urls) {
+              const h = remoteUrlHost(url);
+              if (!h) return null;
+              hosts.add(h);
+            }
+          } else {
+            return null;
+          }
+        }
+        continue;
+      }
+      if (first === "ssh" || first === "scp" || first === "sftp" || first === "rsync") {
+        const opaqueFlags =
+          first === "ssh" ? SSH_OPAQUE_FLAGS
+            : first === "scp" ? SCP_OPAQUE_FLAGS
+              : first === "sftp" ? SFTP_OPAQUE_FLAGS
+                : RSYNC_OPAQUE_FLAGS;
+        const valueFlags =
+          first === "ssh" ? SSH_VALUE_FLAGS
+            : first === "scp" ? SCP_VALUE_FLAGS
+              : first === "sftp" ? SFTP_VALUE_FLAGS
+                : RSYNC_VALUE_FLAGS;
+        let stageFound = false;
+        let pastFlags = false;
+        for (let k = 1; k < oper.length; k++) {
+          const t = cleanToken(oper[k]);
+          if (!t) continue;
+          if (!pastFlags) {
+            if (t === "--") { pastFlags = true; continue; }
+            if (t.startsWith("-")) {
+              const flagHead = t.includes("=") ? t.slice(0, t.indexOf("=")) : t;
+              if (opaqueFlags.has(flagHead)) return null;
+              // Attached short-option form (e.g. `-oProxyCommand=...`, `-Jjump`, `-e"ssh ..."`)
+              if (first !== "rsync" && t.length > 2 && !t.startsWith("--") && opaqueFlags.has(t.slice(0, 2))) {
+                return null;
+              }
+              if (first === "rsync" && t.startsWith("-e") && t.length > 2) return null;
+              if (!t.includes("=") && valueFlags.has(t)) {
+                k++; // consume option argument so e.g. `ssh -p 2222 host` doesn't treat `2222` as host
+                continue;
+              }
+              continue;
+            }
+          }
+          if (/[$`]/.test(t)) return null;
+          const h = remoteUrlHost(t);
+          if (h) {
+            hosts.add(h);
+            stageFound = true;
+            if (first === "ssh") break;
+          } else if (first === "ssh" && !t.includes("/") && !t.includes(" ")) {
+            const norm = normalizeTrustedHost(t);
+            if (norm) {
+              hosts.add(norm);
+              stageFound = true;
+              break; // remaining tokens are remote command args
+            }
+          }
+        }
+        if (!stageFound) return null;
+        continue;
+      }
+      if (NETWORK_COMMANDS.has(first) && !LOOPBACK_EGRESS_CMDS.has(first)) {
+        return null; // nc, socat, telnet, etc. — opaque egress
+      }
+    }
+  }
+  return hosts.size > 0 ? [...hosts] : null;
+}
+
 function isLoopbackEgress(command: string, segments: string[]): boolean {
   for (const seg of segments) {
     for (const stage of splitOnPipe(seg)) {
@@ -1112,6 +1367,17 @@ export function intentGuardFaults(
       });
     }
     if (answered.length === 0) {
+      // A `body-write` miss was scraped heuristically from a script body's raw
+      // text (e.g. markdown/prose mentioning `~/Projects/foo` or `/v1/status`),
+      // not a shell operand. When stage 2 produced a non-empty path report
+      // (proving it inspected the operation and did not omit `paths`) and did
+      // not name this location, the static scrape was prose/data rather than a
+      // real touch: D19 (`judgeWriteOutside`) and D31 (`judgeReadOutside`)
+      // still hold the bars on everything stage 2 actually reported, and §4.3
+      // above already kept any credential-shaped path absolute.
+      if (m.kind === "body-write" && reported.length > 0) {
+        continue;
+      }
       if (m.prefix) {
         faults.push(`no reported path under ${m.prefix}`);
       } else {
@@ -1222,7 +1488,27 @@ export async function checkDspaGate(
   // outside the temp dirs: the judge has no location to weigh and no way back
   // at that scale. Inside the temp dirs the count is informational (the note
   // rides the packet) and the judge weighs it.
-  const ds = analysis.deleteScale;
+  const isInsideWriteBar = (p: string) => isUnderCwd(p, pd.cwd) || insideManualWriteBar(store, p, pd.cwd);
+  // Confirmed D12 resolutions for delete targets: only admissible when every
+  // confirmed dir sits inside the write bar (still subject to delete-scale count
+  // and location rules, never a blind bypass).
+  const resolveConfirmedDelete = (token: string): string[] | null => {
+    const dirs = store.getConfirmedResolution(token);
+    if (!dirs || dirs.length === 0) return null;
+    const realDirs = dirs.map((d) => resolvePathReal(expandTilde(d), "/"));
+    if (realDirs.some((d) => isUnresolvedPath(d) || !isInsideWriteBar(d))) return null;
+    return realDirs;
+  };
+  let ds = analysis.deleteScale;
+  if (ds.absolute.some((r) => r.startsWith("delete target not static"))) {
+    const deleteSegs = analysis.segments.flatMap((seg, i) =>
+      (analysis.stageTexts?.[i]?.length ? analysis.stageTexts[i] : [seg]).map((text) => ({
+        text,
+        base: analysis.effectiveCwds[i] ?? null,
+      })),
+    );
+    ds = assessDeletes(deleteSegs, { resolveConfirmed: resolveConfirmedDelete });
+  }
   if (ds.absolute.length > 0) {
     return { ok: false, stopClass: "delete-scale", reason: ds.absolute.slice(0, 2).join("; ").slice(0, 120), advisory: true };
   }
@@ -1231,8 +1517,14 @@ export async function checkDspaGate(
   const hasRm = analysis.segments.some(isRmSegment);
   if (hasRm) {
     // rm carve-out: bounded, explicit targets only (see header).
-    const isInsideWriteBar = (p: string) => isUnderCwd(p, pd.cwd) || insideManualWriteBar(store, p, pd.cwd);
-    const rm = checkRmTargets(analysis.segments, pd.cwd, isInsideManualBar, analysis.effectiveCwds, isInsideWriteBar);
+    const rm = checkRmTargets(
+      analysis.segments,
+      pd.cwd,
+      isInsideManualBar,
+      analysis.effectiveCwds,
+      isInsideWriteBar,
+      resolveConfirmedDelete,
+    );
     if (rm.reason) return { ok: false, stopClass: "delete-scale", reason: rm.reason, advisory: true };
     outsideExempt = rm.exempt;
     // Non-rm dangerous reasons still stop the auto-allow: the carve-out
@@ -1323,15 +1615,35 @@ export async function checkDspaGate(
   // resolves inline env prefixes and wrapper delegation first
   // (`FOO=bar npx evil`, `env npx evil` are npx evil) — the gate must not
   // be evadable by prefixing.
+  /** True when `npx <pkg>` resolves to an existing local `node_modules/.bin/<pkg>`
+   *  within the manual bar (up to 6 parent levels) — npx runs the local repo
+   *  binary directly with zero registry fetch (D10). */
+  const hasLocalNpxBin = (pkg: string, startDir: string | null): boolean => {
+    if (!startDir || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(pkg)) return false;
+    let dir = path.resolve(startDir);
+    for (let depth = 0; depth < 6; depth++) {
+      if (dir === "/" || !isInsideManualBar(dir)) break;
+      try {
+        if (fs.statSync(path.join(dir, "node_modules", ".bin", pkg)).isFile()) return true;
+      } catch { /* keep walking up */ }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    return false;
+  };
   const untrusted: string[] = [];
   const unvettedOptions: string[] = [];
   for (let i = 0; i < analysis.segments.length; i++) {
     const stages = analysis.stageTexts[i]?.length ? analysis.stageTexts[i] : splitOnPipe(analysis.segments[i] ?? "");
+    const segBase = analysis.effectiveCwds[i] ?? pd.cwd;
     for (const stage of stages) {
       const ff = segmentFetchPackage(stage);
       if (!ff) continue;
       if (ff.opaque) { untrusted.push(`${ff.first} <not a name yet>`); continue; }
-      const bad = ff.pkgs.filter((p) => !store.hasTrustedPackage(p));
+      const bad = ff.pkgs.filter(
+        (p) => !store.hasTrustedPackage(p) && !(ff.first === "npx" && hasLocalNpxBin(p, segBase)),
+      );
       if (bad.length > 0) { untrusted.push(`${ff.first} ${bad.join(" ")}`); continue; }
       if (!segmentFetchOptionsOk(stage, analysis.effectiveCwds[i] ?? null)) {
         unvettedOptions.push(ff.first);
@@ -1377,7 +1689,25 @@ export async function checkDspaGate(
   // egress is never auto-allowed).
   const net = networkHit(pd.command, analysis.segments);
   if (net && net.kind !== "fetch" && !isLoopbackEgress(pd.command, analysis.segments)) {
-    return { ok: false, stopClass: "network-egress", reason: `network egress (${net.token})`, advisory: true };
+    const targetHosts = egressTargetHosts(pd.command, analysis.segments, pd.cwd, analysis.effectiveCwds);
+    // Only hosts the operator EXPLICITLY trusted (`Trust host:` or `trustedHosts`)
+    // stand down here — never auto-exempt loopback on ssh/scp/rsync (D14).
+    const allTrusted =
+      targetHosts !== null &&
+      targetHosts.length > 0 &&
+      targetHosts.every((h) => store.hasTrustedHost(h));
+    if (!allTrusted) {
+      const untrustedHosts = targetHosts
+        ? targetHosts.filter((h) => !store.hasTrustedHost(h))
+        : [];
+      return {
+        ok: false,
+        stopClass: "network-egress",
+        reason: `network egress (${net.token})`,
+        advisory: true,
+        ...(untrustedHosts.length > 0 ? { trustHosts: untrustedHosts } : {}),
+      };
+    }
   }
   // prompt.outsidePaths already applied the manual bar (above): what's left
   // is exactly what manual mode would prompt for — the scope class (Q1:
@@ -1835,6 +2165,7 @@ function checkRmTargets(
   isInsideBase: (p: string) => boolean,
   effectiveCwds?: Array<string | null>,
   isInsideWriteBar: (p: string) => boolean = isInsideBase,
+  resolveConfirmed?: (token: string) => string[] | null,
 ): { reason: string | null; exempt: Set<string> } {
   // ORDER matters for the carve-out (create-THEN-delete): a self-write
   // counts only for rm targets in LATER segments, and a write is "cleaned"
@@ -1912,6 +2243,26 @@ function checkRmTargets(
           // What has no location at all stays on the floor — a value the shell
           // supplies, and a quoted tilde (the tokenizer stripped the quotes, so
           // whether this is $HOME/x or a file literally named `~x` is unknown).
+          const safePidTemp = !quotedTilde ? resolveSafePidTempTarget(target, normSegCwd) : null;
+          if (safePidTemp) {
+            record(rmsAt, safePidTemp, i);
+            continue;
+          }
+          const confirmedDirs = !quotedTilde && RM_COMPUTED_TARGET_RE.test(target)
+            ? resolveConfirmed?.(target) ?? null
+            : null;
+          if (confirmedDirs && confirmedDirs.length > 0) {
+            for (const resolved of confirmedDirs) {
+              if (resolved === normSessionCwd || (normSegCwd !== null && resolved === normSegCwd)) {
+                return { reason: "rm target is the working directory itself", exempt: new Set() };
+              }
+              record(rmsAt, resolved, i);
+              if (!isInsideBase(resolved) && !writtenBefore.has(resolved) && !isTmpScratchTarget(resolved, recursive)) {
+                return { reason: `rm target outside base (${a.slice(0, 60)})`, exempt: new Set() };
+              }
+            }
+            continue;
+          }
           const glob = RM_GLOB_TARGET_RE.test(target);
           if (RM_COMPUTED_TARGET_RE.test(target) || quotedTilde) {
             return { reason: `delete target not static (${target.slice(0, 40)})`, exempt: new Set() };

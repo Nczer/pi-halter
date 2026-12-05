@@ -123,9 +123,17 @@ function awkProgramTexts(segment: string): string[] {
   return out;
 }
 
-/** Read-only interpreter invocation: `python3 --version` / `node --help`. */
+/** Read-only version/help probe on the command's own stage: `python3 --version`,
+ *  `node --help`, `curl --version | head -2`. Stops at the first pipe/redirect
+ *  operator so a downstream `| head` does not defeat the check. */
 function isVersionOnly(rest: string[]): boolean {
-  return rest.length === 1 && (rest[0] === "--version" || rest[0] === "--help");
+  const stageArgs: string[] = [];
+  for (const w of rest) {
+    if (w === "|" || w === "|&" || w.startsWith("|")) break;
+    if (/^\d*>&?\d+$/.test(w) || /^\d*>\/dev\/null$/.test(w)) continue;
+    stageArgs.push(w);
+  }
+  return stageArgs.length === 1 && (stageArgs[0] === "--version" || stageArgs[0] === "--help" || stageArgs[0] === "-V");
 }
 
 /** Check if args contain subcommand chain (e.g. s3 rm), skipping global flags like --profile. */
@@ -157,14 +165,14 @@ const TOOL_HANDLERS: Array<{ match: (seg: ToolSegment) => boolean; reason: strin
   { match: (s) => awkVariants.has(s.firstWord) && dangerousAwkFlags.test(stripQuotedStrings(s.text)), reason: "awk -i inplace (rewrites the file in place)" },
   { match: (s) => awkVariants.has(s.firstWord) && tokenizeSegment(s.text).slice(1).some(t => AWK_PROGRAM_FILE_FLAG_RE.test(t)), reason: "awk -f (program file can run commands and write files)" },
   { match: (s) => awkVariants.has(s.firstWord) && awkProgramTexts(s.text).some(p => AWK_EXEC_RE.test(p) || AWK_IO_RE.test(p)), reason: "awk program runs a command or opens files (system, CMD | getline, getline < F, print > F)" },
-  { match: (s) => ["curl", "wget"].includes(s.firstWord) && s.ops.includes("|"), reason: "curl/wget piped (possible remote code execution)" },
+  { match: (s) => ["curl", "wget"].includes(s.firstWord) && !isVersionOnly(s.rest) && s.ops.includes("|"), reason: "curl/wget piped (possible remote code execution)" },
   { match: (s) => s.firstWord === "kubectl" && s.rest[0] === "delete", reason: "kubectl delete (resource deletion)" },
   { match: (s) => s.firstWord === "terraform" && s.rest[0] === "destroy", reason: "terraform destroy (infrastructure teardown)" },
   { match: (s) => s.firstWord === "aws" && hasSubcommand(s.rest, "s3", "rm") && s.rest.includes("--recursive"), reason: "aws s3 rm --recursive (bulk deletion)" },
   { match: (s) => s.firstWord === "gcloud" && s.rest.includes("delete"), reason: "gcloud delete (resource deletion)" },
 
   // curl/wget standalone (network access, even without pipe)
-  { match: (s) => ["curl", "wget"].includes(s.firstWord), reason: "curl/wget (network access)" },
+  { match: (s) => ["curl", "wget"].includes(s.firstWord) && !isVersionOnly(s.rest), reason: "curl/wget (network access)" },
 
   // Script interpreters (code execution). `--version`/`--help` as the sole
   // argument is read-only (no -c, no script file) — exempted.

@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { findExecutedScripts } from "../analysis/script-payload";
 import type {Decision, PermissionRequest} from "../decide/types";
 import type { Store, AllowRules } from "../gate/store";
 import { buildPrompt, pdTargetLabel } from "./prompt-builder";
@@ -39,12 +41,18 @@ function titleReason(reason: string): string {
  * unknown cwd — stay: they add a location, not the token.
  */
 function dropTokenInTitle(body: string, title: string): string {
-  if (!body.includes("· unresolved: ")) return body;
+  if (!body) return body;
   return body
     .split("\n")
     .filter((l) => {
       const bare = /^· unresolved: (\S+)$/.exec(l);
-      return !(bare && title.includes(bare[1]));
+      if (bare && title.includes(bare[1])) return false;
+      // Single-dir outside line already named in the DSPA title (e.g.
+      // `DSPA · touches paths outside base (/opt/app/config.ini)`
+      // + `· outside cwd: /opt/app`) is pure repetition.
+      const dirLine = /^· (?:outside cwd|writes outside cwd): (\S+)$/.exec(l);
+      if (dirLine && title.includes(dirLine[1])) return false;
+      return true;
     })
     .join("\n");
 }
@@ -126,7 +134,9 @@ export async function showPrompt(
   // run is deterministic (gate + store, no LLM). Judge off → no LLM lines,
   // the prompt looks exactly as before.
   let resolutions: ResolutionMap | null = null;
-  if (pd.type === "bash" && (pd.unresolved?.length ?? 0) > 0 && jstatus.state === "ok") {
+  const skipResolverForStop =
+    dspa && !dspa.gate.ok && dspa.gate.stopClass !== "outside-base" && dspa.gate.stopClass !== "write-outside-base";
+  if (pd.type === "bash" && (pd.unresolved?.length ?? 0) > 0 && jstatus.state === "ok" && !skipResolverForStop) {
     resolutions = await resolveUnresolvedPaths(pd, ctx);
   }
 
@@ -171,6 +181,14 @@ export async function showPrompt(
    *  gate never names the root (nothing but the root in common → no offer) and
    *  never a `<marker>` or a path whose name is the credential. */
   const accreditDir = dspa && !dspa.gate.ok ? dspa.gate.accreditDir : undefined;
+  const trustHosts = dspa && !dspa.gate.ok ? dspa.gate.trustHosts : undefined;
+  const approveScripts =
+    pd.type === "bash" && pd.analysis && dspa && dspa.gate.ok
+      ? findExecutedScripts(pd.analysis, pd.cwd).map((s) => ({
+          path: s.path,
+          sha: createHash("sha256").update(s.content, "utf-8").digest("hex"),
+        }))
+      : undefined;
   // A WRITE-shaped stop makes the paths tier a WRITE tier. `Always (paths)`
   // mints what the prompt data's write tier says, so a stop whose subject is a
   // write (the D18 base write, or the D-h write the stage-2 judge reported)
@@ -212,6 +230,8 @@ export async function showPrompt(
   // Carry the dir, not the wording: the option's label and its tier-2 live in
   // prompts.ts with every other tier-1 option.
   if (accreditDir) prompt = { ...prompt, accreditDir };
+  if (trustHosts?.length) prompt = { ...prompt, trustHosts };
+  if (approveScripts?.length) prompt = { ...prompt, approveScripts };
   // T4 (content-classes): the consent trust prompt names the model — the
   // trust decision ("the model could be trusted and is not incompetent")
   // is made at the prompt. The session model identity also feeds the T5
@@ -248,7 +268,7 @@ export async function showPrompt(
           ...prompt,
           body:
             judgeVerdictBlock(dspa.verdict, dspa.stage!, "advisory") +
-            (rest ? `\n\n${rest}` : ""),
+            (rest ? `\n${rest}` : ""),
         };
       }
       if (dspa.note) {
@@ -274,7 +294,7 @@ export async function showPrompt(
         ...(decline ? { title: `DSPA · ${decline}` } : {}),
         // The verdict block is a different speaker from the operation's signal
         // bullets — the blank line says so.
-        body: prompt.body ? `${prompt.body}\n\n${block}` : block,
+        body: prompt.body ? `${prompt.body}\n${block}` : block,
       };
       if (dspa.note) {
         prompt = { ...prompt, body: prompt.body + `\n· ${dspa.note}` };
@@ -329,7 +349,7 @@ export async function showPrompt(
         prompt = {
           ...prompt,
           body: prompt.body
-            ? `${prompt.body}\n\n${judgeVerdictBlock(verdict, v2 ? 2 : 1)}`
+            ? `${prompt.body}\n${judgeVerdictBlock(verdict, v2 ? 2 : 1)}`
             : judgeVerdictBlock(verdict, v2 ? 2 : 1),
         };
       } else {
@@ -396,7 +416,7 @@ export async function showPrompt(
           retry: async () => {
             // Immediate feedback while the re-run is in flight (the widget
             // line shows the stage too, but the prompt has the focus).
-            try { ctx.ui.notify("⚖️ Judge: stage 2 re-running…"); } catch { /* no UI */ }
+            try { ctx.ui.notify("⚖️ Re-judging +ctx…"); } catch { /* no UI */ }
             const o2 = await getStage2Outcome(pd, ctx, store, { forceFresh: true });
             const v2 = o2.verdict;
             // D17: the retry's stage-2 verdict vs the carried stage-1
@@ -511,7 +531,7 @@ export async function showPrompt(
             const retryBase = dropTokenInTitle(baseBody, prompt.title);
             return {
               autoAllowed: false,
-              body: retryBase ? `${retryBase}\n\n${block}` : block,
+              body: retryBase ? `${retryBase}\n${block}` : block,
               ...(retryWriteDirs.length > 0 ? { writeGrantDirs: retryWriteDirs } : {}),
             };
           },
@@ -617,6 +637,12 @@ export async function showPrompt(
       updateStatus(ctx);
       accreditClicked = true;
     }
+  }, () => {
+    for (const h of trustHosts ?? []) store.trustHost(h);
+    updateStatus(ctx);
+  }, () => {
+    for (const s of approveScripts ?? []) store.approveScriptSha(s.path, s.sha);
+    updateStatus(ctx);
   });
 
   // L1 (docs/dspa-credential-vouch.md §7): the click, for the decision log.

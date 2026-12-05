@@ -60,6 +60,13 @@ export interface BuiltPrompt {
    *  an unspecifiable glob, a finding that cannot be named, a credential whose
    *  NAME is the secret). Set by the prompt flow, not the builders. */
   accreditDir?: string;
+  /** Host-scoped egress trust: concrete non-loopback hostnames from a
+   *  `network-egress` floor stop — tier-1 offers `Trust host: <hosts>`. */
+  trustHosts?: string[];
+  /** Operator-approvable script files (path + sha256) on a judge-declined
+   *  bash prompt whose floor already passed — tier-1 offers
+   *  `Approve script (until edited)`. */
+  approveScripts?: Array<{ path: string; sha: string }>;
   /** Directories the "Always (paths)" option would grant — the concrete
    *  outside-cwd dirs plus any LLM-resolved token dirs (bash prompts only;
    *  empty elsewhere). The prompt flow grants EXACTLY these on that option. */
@@ -238,12 +245,16 @@ const KEEP_UNDER_VERDICT = [
   "git location outside the working set", // prefix — names the repo
 ];
 
-/** The reasons worth a line under the prose, in the caller's order. */
+/** The reasons worth a line under the prose, in the caller's order, with
+ *  redundant parenthetical descriptions stripped since the verdict already
+ *  explains the command in prose. */
 function visibleUnderVerdict(reasons: string[]): string[] {
-  return reasons.filter((r) => {
-    const text = r.replace(/^\[[A-Za-z/]+\]\s*/, "");
-    return KEEP_UNDER_VERDICT.some((k) => text === k || text.startsWith(k));
-  });
+  return reasons
+    .filter((r) => {
+      const text = r.replace(/^\[[A-Za-z/]+\]\s*/, "");
+      return KEEP_UNDER_VERDICT.some((k) => text === k || text.startsWith(k));
+    })
+    .map((r) => r.replace(/ \((?:any file deletion|file modification)\)$/, ""));
 }
 
 function riskReasonLines(reasons: string[]): string[] {

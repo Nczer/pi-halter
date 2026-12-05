@@ -598,14 +598,23 @@ describe("twoTierAlwaysPrompt: file broaderPaths (3-level hierarchy)", () => {
     expect(cb.onAlwaysBroader).not.toHaveBeenCalled();
   });
 
-  it("umbrella broader → sub-menu → tier-2 Back → loops back to tier-1", async () => {
+  it("umbrella broader → sub-menu → tier-2 Back → loops back to tier-1 (write broader keeps tier-2)", async () => {
     const cb = makeCallbacks();
+    const writeBroaderPrompt: BuiltPrompt = {
+      ...prompt,
+      isWriteOp: true,
+      broaderPaths: [
+        { label: "Write ~/project/src/deep/*", dir: "/home/user/project/src/deep" },
+        { label: "Write ~/project/src/*", dir: "/home/user/project/src" },
+        { label: "Write ~/project/*", dir: "/home/user/project" },
+      ],
+    };
     // tier-1: umbrella broader (3)
     // sub-menu: select first item (0)
     // tier-2: Back (1)
-    // tier-1: No (5)
+    // tier-1: No (-1)
     const result = await twoTierAlwaysPrompt(
-      prompt, store, makeCtx([3, 0, 1, -1, "no thanks"]),
+      writeBroaderPrompt, store, makeCtx([3, 0, 1, -1, "no thanks"]),
       cb.onAlways, cb.onAlwaysPaths, cb.onAlwaysFile, cb.onAlwaysBroader,
     );
     expect(result).toEqual({ kind: "no", reason: "no thanks" });

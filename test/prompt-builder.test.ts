@@ -75,6 +75,13 @@ describe("risk lines under the judge's prose (D30)", () => {
     "full filesystem scan",
     "git location outside the working set",
   ];
+  const KEPT_UNDER_VERDICT = [
+    "rm",
+    "recursive delete (-r/-R)",
+    "rmdir/unlink/mv/cp",
+    "full filesystem scan",
+    "git location outside the working set",
+  ];
   const DROPPED = [
     "python (script execution)",
     "pipe operator",
@@ -90,7 +97,7 @@ describe("risk lines under the judge's prose (D30)", () => {
 
   it("under a verdict the prose replaces the shape-only lines", () => {
     const body = buildPrompt(bashDecision(flags), undefined, undefined, undefined, undefined, undefined, true).body;
-    for (const s of KEPT) expect(body, s).toContain(s);
+    for (const s of KEPT_UNDER_VERDICT) expect(body, s).toContain(s);
     for (const s of DROPPED) expect(body, s).not.toContain(s);
   });
 

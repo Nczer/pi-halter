@@ -42,7 +42,18 @@ export const allowedReadPaths: string[] = withReal([
   path.join(os.homedir(), ".local/lib/node_modules/@earendil-works/pi-coding-agent"),
   tmpdir, // os.tmpdir() e.g. /var/folders/.../T — withReal adds its /private/... spelling
   "/tmp", // skill scripts write to /tmp (withReal adds /private/tmp on macOS)
+  // Standard read-only system toolchain/headers/docs & non-secret proc metadata.
+  // Writes remain barred (allowedWritePaths is untouched), and secret proc
+  // entries (/proc/*/environ, cmdline, maps, mem, auxv, stack) remain credential-warned.
+  "/usr/bin",
+  "/usr/lib",
+  "/usr/include",
+  "/usr/share",
+  "/proc",
 ]);
+
+/** Pseudo-fs files under /proc that can expose secrets, open fds, fs roots, or process memory. */
+export const PROC_SECRET_RE = /\/proc\/(?:(?:[^/]+\/(?:task\/[^/]+\/)?)(environ|cmdline|maps|smaps|mem|pagemap|auxv|stack|syscall|fd|fdinfo|root|cwd|exe|attr)|(kcore|keys|kmsg|kallsyms))\b/i;
 
 /**
  * Operator scope grants (settings key `halter.readDirs`, A of the 3.42 read-bar

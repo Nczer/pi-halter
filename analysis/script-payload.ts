@@ -78,20 +78,24 @@ export function executedScriptPaths(
 ): string[] {
   const out: string[] = [];
   for (let i = 0; i < analysis.segments.length; i++) {
-    const seg = analysis.segments[i].trim();
-    if (!seg) continue;
-    const p = identifyScriptFile(seg, analysis.effectiveCwds[i] ?? cwd);
-    if (p !== null && !out.includes(p)) out.push(p);
+    const base = analysis.effectiveCwds[i] ?? cwd;
+    const stages = analysis.stageTexts?.[i]?.length ? analysis.stageTexts[i] : [analysis.segments[i]];
+    for (const raw of stages) {
+      const seg = raw.trim();
+      if (!seg) continue;
+      const p = identifyScriptFile(seg, base);
+      if (p !== null && !out.includes(p)) out.push(p);
+    }
   }
   return out;
 }
 
 /**
  * The local scripts a command executes, with their content: EVERY segment
- * that names an untrusted script file, deduped by path in segment order.
- * Empty for interpreter forms without a resolvable file (`bash -c`,
- * `python3 -`, `python3 -m x`, computed paths), trusted skill scripts, and
- * missing or non-regular files.
+ * (and every pipeline stage within a segment) that names an untrusted script
+ * file, deduped by path in segment order. Empty for interpreter forms without
+ * a resolvable file (`bash -c`, `python3 -`, `python3 -m x`, computed paths),
+ * trusted skill scripts, and missing or non-regular files.
  *
  * It returns a list because a command can execute several scripts and the
  * judge has to see all of them: `python3 a.py && python3 b.py` analyses BOTH
@@ -106,12 +110,16 @@ export function findExecutedScripts(
 ): ExecutedScript[] {
   const out: ExecutedScript[] = [];
   for (let i = 0; i < analysis.segments.length; i++) {
-    const seg = analysis.segments[i].trim();
-    if (!seg) continue;
-    const p = scriptFilePathInSegment(seg, analysis.effectiveCwds[i] ?? cwd);
-    if (!p || out.some((s) => s.path === p)) continue;
-    const s = readScriptFile(p);
-    if (s) out.push(s);
+    const base = analysis.effectiveCwds[i] ?? cwd;
+    const stages = analysis.stageTexts?.[i]?.length ? analysis.stageTexts[i] : [analysis.segments[i]];
+    for (const raw of stages) {
+      const seg = raw.trim();
+      if (!seg) continue;
+      const p = scriptFilePathInSegment(seg, base);
+      if (!p || out.some((s) => s.path === p)) continue;
+      const s = readScriptFile(p);
+      if (s) out.push(s);
+    }
   }
   return out;
 }

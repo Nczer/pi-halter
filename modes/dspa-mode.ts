@@ -27,6 +27,15 @@ let gateStops = 0;
 let denials = 0;
 let declines = 0;
 let defers = 0;
+
+// ── D4 agent-denial circuit breaker (session-global, NOT model-scoped) ──
+// A model switch must not reset D4 protection; only /dspa off+on or
+// resetDspa() re-arms.
+export const D4_CONSECUTIVE_LIMIT = 3;
+export const D4_TOTAL_LIMIT = 20;
+let d4RejectStreak = 0;
+let d4RejectTotal = 0;
+let d4Degraded = false;
 /** The in-flight judge stage (1: stateless check, 2: session-context
  *  intent pass), null when idle — painted inline on the status line
  *  ("— judging stage 2…"); the transition refreshes the unified status. */
@@ -36,7 +45,10 @@ let inFlight2 = 0;
 
 export function setDspaActive(on: boolean): void {
   active = on;
-  if (!on) resetCounters();
+  if (!on) {
+    resetCounters();
+    resetD4State();
+  }
 }
 
 /**
@@ -72,6 +84,49 @@ export function isDspaActive(): boolean {
 export function resetDspa(): void {
   active = false;
   resetCounters();
+  resetD4State();
+}
+
+function resetD4State(): void {
+  d4RejectStreak = 0;
+  d4RejectTotal = 0;
+  d4Degraded = false;
+}
+
+/**
+ * D4 (docs/dspa-redesign.md): record one agent-facing denial (explicit judge
+ * `deny` or an avoidable floor stop such as `full-fs-scan`).
+ *  - 1..2 consecutive (< D4_CONSECUTIVE_LIMIT) → `"deny-agent"` (block directly
+ *    to agent so it can self-correct without interrupting the user);
+ *  - >= 3 consecutive → `"prompt-user"` (escalate to human prompt);
+ *  - >= 20 total → `"degrade"` (block this op + disable dspa auto-allow for
+ *    the rest of the session until `/dspa` off+on re-arms).
+ */
+export function recordD4AgentDeny(): "deny-agent" | "prompt-user" | "degrade" {
+  d4RejectStreak++;
+  d4RejectTotal++;
+  if (d4RejectTotal >= D4_TOTAL_LIMIT) {
+    d4Degraded = true;
+    return "degrade";
+  }
+  if (d4RejectStreak >= D4_CONSECUTIVE_LIMIT) {
+    return "prompt-user";
+  }
+  return "deny-agent";
+}
+
+/** Reset the consecutive denial streak on any completed success (auto-allow or human approval). */
+export function resetD4Streak(): void {
+  d4RejectStreak = 0;
+}
+
+/** True when D4 hit the 20-denial session ceiling and degraded `/dspa` auto-allow off. */
+export function isD4Degraded(): boolean {
+  return d4Degraded;
+}
+
+export function getD4State(): { streak: number; total: number; degraded: boolean } {
+  return { streak: d4RejectStreak, total: d4RejectTotal, degraded: d4Degraded };
 }
 
 function resetCounters(): void {

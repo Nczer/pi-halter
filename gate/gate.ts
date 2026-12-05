@@ -4,7 +4,7 @@ import {decide} from "../decide/engine";
 import { logDecision, type DecisionLogFields, type DspModeTag, type PromptAnswer } from "./decision-log";
 import { showPrompt } from "../ui/prompt-flow";
 import type { Store } from "./store";
-import { isDspaActive } from "../modes/dspa-mode";
+import { isDspaActive, resetD4Streak } from "../modes/dspa-mode";
 import { isDspatActive } from "../modes/dspat-mode";
 import { tryDspaAutoAllow, dspaStopTag, dspaStopClass, judgeLedgerFields, type DspaFallthrough } from "./fallthrough";
 import { applyDspaConversions } from "./conversions";
@@ -88,8 +88,9 @@ export async function gate(
   let dspaFallthrough: DspaFallthrough | undefined;
   if (decision.kind === "prompt" && isDspaActive() && ctx.hasUI) {
     try {
-      const { autoAllowed, fallthrough } = await tryDspaAutoAllow(request, decision, ctx, store);
+      const { autoAllowed, agentDenyReason, fallthrough } = await tryDspaAutoAllow(request, decision, ctx, store);
       if (autoAllowed && isDspaActive()) return;
+      if (agentDenyReason && isDspaActive()) return { block: true, reason: agentDenyReason };
       dspaFallthrough = fallthrough;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -159,6 +160,7 @@ export async function gate(
     if (!result.allowed) {
       return onReject(decision, result);
     }
+    resetD4Streak();
   } finally {
     restoreTools(ctx);
   }

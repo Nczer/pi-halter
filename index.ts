@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { updateStatus } from "./ui/widget";
 import { handleBash, handleFile, handleTool } from "./handlers";
 import { loadPlugins, setLoadedPlugins } from "./plugins/loader";
@@ -12,11 +12,13 @@ import {readJudgeSettings, writeJudgeSettings, resetJudgeCache, THINKING_VALUES,
 import {resetScriptVerdictCache} from "./judge/script-verdicts";
 import {judgeStatus} from "./judge/verdict";
 import { resetPathResolverCache } from "./judge/path-resolver";
-import { store, registerConfigTrustedPackages } from "./gate/store";
+import { store, registerConfigTrustedHosts, registerConfigTrustedPackages } from "./gate/store";
 import { checkScriptBudget, resetScriptBudget } from "./gate/script-budget";
 import { withUILock } from "./ui-lock";
 import { registerAllowedReadDirs } from "./config";
-import { readConfigReadDirs, readConfigTrustedPackages } from "./halter-settings";
+import { applyProjectPolicy, loadProjectPolicyForCwd, projectPolicyPath } from "./config/project-policy";
+import { readConfigReadDirs, readConfigTrustedHosts, readConfigTrustedPackages, readSandboxEnabled, writeSandboxEnabled } from "./halter-settings";
+import { consumeSandboxPlan, createSandboxedBashOperations, detectSandboxBackend, resetSandboxPlans, setSandboxEnabledOverride } from "./sandbox";
 
 // ── Main extension ──
 
@@ -60,6 +62,45 @@ export default async function halterExtension(pi: ExtensionAPI) {
   // the same dirs is a no-op.
   registerAllowedReadDirs(readConfigReadDirs());
   registerConfigTrustedPackages(readConfigTrustedPackages());
+  registerConfigTrustedHosts(readConfigTrustedHosts());
+
+  // ── OS-sandboxed bash tool wrapper (Linux bwrap / macOS sandbox-exec) ──
+  // Overrides built-in `bash` transparently while preserving its exact schema,
+  // description, streaming output, truncation, and TUI rendering. Only calls
+  // tagged by `planSandboxedCall(toolCallId, policy)` during `tool_call` run
+  // inside the OS sandbox; all other calls delegate directly to pi's local
+  // bash backend.
+  if (typeof pi.registerTool === "function") {
+    const baseBash = createBashToolDefinition(process.cwd());
+    const localOps = createLocalBashOperations();
+    const baseParams = baseBash.parameters as {
+      type?: string;
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    const extendedParams = {
+      ...baseParams,
+      properties: {
+        ...(baseParams?.properties ?? {}),
+        bypassSandbox: {
+          type: "boolean",
+          description:
+            "Set true ONLY to retry a command that failed due to OS sandbox restrictions (read-only root, no network, isolated PIDs/devices). Prompts the user to approve host execution for this single call.",
+        },
+      },
+    } as unknown as typeof baseBash.parameters;
+    pi.registerTool({
+      ...baseBash,
+      parameters: extendedParams,
+      async execute(toolCallId, params, signal, onUpdate, ctx) {
+        const plan = consumeSandboxPlan(toolCallId);
+        const operations = plan ? createSandboxedBashOperations(plan) : localOps;
+        const runtimeBash = createBashToolDefinition(ctx.cwd, { operations });
+        const { bypassSandbox: _ignored, ...bashParams } = params as typeof params & { bypassSandbox?: boolean };
+        return runtimeBash.execute(toolCallId, bashParams, signal, onUpdate, ctx);
+      },
+    });
+  }
 
   // Mode→UI edge (modes/status-bus.ts): the mode modules emit
   // notifyStatus on state changes; the unified status (widget.ts) is the
@@ -80,13 +121,17 @@ export default async function halterExtension(pi: ExtensionAPI) {
     // erase the other extension's startup report — the line belongs to
     // llama-link's model report.
     if (readPersistedMode() === "dspa" && !isDspaActive()) applyMode(ctx, "dspa");
+    applyProjectPolicy(ctx.cwd, store);
+    updateStatus(ctx);
     resetScriptBudget();
+    resetSandboxPlans();
   });
 
   // ── Session shutdown ──
   pi.on("session_shutdown", async (_event, ctx) => {
     store.reset();
     resetScriptBudget();
+    resetSandboxPlans();
     setDspActive(false);
     resetDspat();
     resetDspa();
@@ -274,6 +319,66 @@ export default async function halterExtension(pi: ExtensionAPI) {
     isLedgerLogEnabled,
     setLedgerLogEnabled,
   );
+
+  pi.registerCommand("halter-sandbox", {
+    description:
+      "Toggle opt-in OS terminal sandbox (Linux bwrap / macOS sandbox-exec) for workspace-scoped /dspa commands ('on', 'off', 'status', or bare to toggle). Saved in ~/.pi/agent/settings-ext.json.",
+    handler: async (args, ctx) => {
+      const arg = (args ?? "").trim().toLowerCase();
+      const backend = detectSandboxBackend();
+      if (arg === "status") {
+        const on = readSandboxEnabled();
+        ctx.ui.notify(
+          `Halter sandbox: ${on ? "ON" : "OFF"} (backend: ${backend})`,
+          backend === "none" && on ? "warning" : "info",
+        );
+        return;
+      }
+      const next =
+        arg === "on" || arg === "enable"
+          ? true
+          : arg === "off" || arg === "disable"
+            ? false
+            : !readSandboxEnabled();
+      writeSandboxEnabled(next);
+      setSandboxEnabledOverride(null);
+      updateStatus(ctx);
+      if (next && backend === "none") {
+        ctx.ui.notify(
+          "Halter sandbox: enabled in settings, but no backend (bwrap / sandbox-exec) was detected on this OS — commands will fall back to host gate + judge.",
+          "warning",
+        );
+      } else {
+        ctx.ui.notify(
+          next
+            ? `Halter sandbox ON (${backend}) — workspace-scoped /dspa commands run isolated with zero judge calls`
+            : "Halter sandbox OFF — all /dspa commands run on host through gate + judge",
+          next ? "info" : "warning",
+        );
+      }
+    },
+  });
+
+  pi.registerCommand("halter-project", {
+    description:
+      "Show or reload per-project policy from ~/.pi/agent/halter-projects.json for the current workspace ('show' or 'reload').",
+    handler: async (args, ctx) => {
+      const arg = (args ?? "").trim().toLowerCase();
+      const policy = arg === "reload"
+        ? applyProjectPolicy(ctx.cwd, store)
+        : loadProjectPolicyForCwd(ctx.cwd);
+      if (arg === "reload") updateStatus(ctx);
+      if (policy.matchedRoots.length === 0) {
+        ctx.ui.notify(`Halter project policy: no matching root for ${ctx.cwd} (${projectPolicyPath()})`, "info");
+        return;
+      }
+      ctx.ui.notify(
+        `Halter project policy (${policy.matchedRoots.join(", ")}): ` +
+          `R=${policy.readDirs.length} W=${policy.writeDirs.length} hosts=${policy.trustedHosts.length} pkgs=${policy.trustedPackages.length}`,
+        "info",
+      );
+    },
+  });
 
   // ── /halter-forget — drop the session-only dir grants ──
   // Both kinds the operator never wrote into settings: the read dirs the intent

@@ -371,6 +371,8 @@ export interface QuotedToken {
   text: string;
   quoted: boolean;
   unquotedGlob: boolean;
+  /** True when `{` or `}` appeared outside quotes (brace expansion). */
+  unquotedBrace?: boolean;
   quotedWhole: boolean;
   /** True when the token contains an unescaped, non-single-quoted `$` or backtick. */
   hasExpansion?: boolean;
@@ -389,6 +391,7 @@ export function tokenizeSegmentQuoted(cmd: string): QuotedToken[] {
   let current = "";
   let quoted = false;
   let unquotedGlob = false;
+  let unquotedBrace = false;
   let unquotedChars = 0;
   let hasExpansion = false;
   let inSingleQuote = false;
@@ -401,6 +404,7 @@ export function tokenizeSegmentQuoted(cmd: string): QuotedToken[] {
         text: current,
         quoted,
         unquotedGlob,
+        ...(unquotedBrace ? { unquotedBrace: true } : {}),
         quotedWhole: quoted && unquotedChars === 0,
         hasExpansion,
       });
@@ -408,6 +412,7 @@ export function tokenizeSegmentQuoted(cmd: string): QuotedToken[] {
     current = "";
     quoted = false;
     unquotedGlob = false;
+    unquotedBrace = false;
     unquotedChars = 0;
     hasExpansion = false;
   };
@@ -416,6 +421,13 @@ export function tokenizeSegmentQuoted(cmd: string): QuotedToken[] {
     const wasSingleOrAnsi = inSingleQuote || inAnsi;
     const wasDouble = inDoubleQuote;
     const wasQuoted = wasSingleOrAnsi || wasDouble;
+    // POSIX bash line continuation: `\` + newline outside single/$'...' quotes
+    // splices the physical lines before word splitting (so `FOO=1 \\\nBAR=2 cmd`
+    // does not leave a stray `\` word between env assignments).
+    if (!wasSingleOrAnsi && s[i] === "\\" && (s[i + 1] === "\n" || (s[i + 1] === "\r" && s[i + 2] === "\n"))) {
+      i += s[i + 1] === "\r" ? 3 : 2;
+      continue;
+    }
     // Outside any quote, `\'` and `\"` are a single LITERAL quote character
     // (the `'…'\''x'\''…'` idiom for embedding a quote in a single-quoted
     // word), not a quote delimiter. Without this the `\` is emitted verbatim
@@ -467,7 +479,10 @@ export function tokenizeSegmentQuoted(cmd: string): QuotedToken[] {
 
     if (!wasQuoted) {
       unquotedChars += append.length;
-      for (const c of append) if (c === "*" || c === "?" || c === "[") unquotedGlob = true;
+      for (const c of append) {
+        if (c === "*" || c === "?" || c === "[") unquotedGlob = true;
+        if (c === "{" || c === "}") unquotedBrace = true;
+      }
     } else {
       quoted = true;
     }

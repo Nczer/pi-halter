@@ -115,6 +115,19 @@ export function isShellNoexec(tokens: string[]): boolean {
  *  (skipping an option's own value is what keeps the operand findable in
  *  `uv run --color never python3 job.py`). */
 
+/** Wrapper flags that consume the next token as their value (space form). */
+const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
+  watch: new Set(["-n", "--interval"]),
+  xargs: new Set(["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--arg-size", "-I", "--replace", "-d", "--delimiter", "-a", "--arg-file", "-E", "--eof"]),
+  parallel: new Set(["-j", "--jobs", "-i", "--input-file", "--block-size", "--group-size"]),
+  timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
+  stdbuf: new Set(["-i", "-o", "-e"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  nice: new Set(["-n", "--adjustment"]),
+  ionice: new Set(["-c", "--class", "-n", "--classdata"]),
+  sudo: new Set(["-u", "--user", "-g", "--group", "-p", "--prompt", "-h", "--host", "-r", "--role", "-t", "--type", "-c", "--auth-class", "-C", "--close-from", "-D", "--login-class", "-U", "--other-user"]),
+};
+
 /** Assignment prefix (`FOO=1 cmd`) — not a command name. */
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -300,12 +313,17 @@ export function findScriptOperand(tokens: string[], depth = 0): ScriptOperand | 
     // the inner command is the first real token after flags, K=V prefixes
     // and a bare duration (`timeout 60`, `watch -n 5`).
     if (wrapperCommands.has(cmd)) {
+      const valueFlags = WRAPPER_VALUE_FLAGS[cmd];
       let j = i + 1;
-      while (
-        j < tokens.length &&
-        (tokens[j].startsWith("-") || ASSIGNMENT_RE.test(tokens[j]) || /^\d+(\.\d+)?s?$/.test(tokens[j]))
-      ) {
-        j++;
+      while (j < tokens.length) {
+        const tok = tokens[j];
+        if (tok === "--") { j++; break; }
+        if (valueFlags?.has(tok)) { j += 2; continue; }
+        if (tok.startsWith("-") || ASSIGNMENT_RE.test(tok) || /^\d+(\.\d+)?s?$/.test(tok)) {
+          j++;
+          continue;
+        }
+        break;
       }
       if (j >= tokens.length) return null;
       wrappers.push(cmd);

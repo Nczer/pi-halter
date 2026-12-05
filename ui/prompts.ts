@@ -74,6 +74,10 @@ interface AlwaysCallbacks {
   onWriteGrant?: (dirs?: string[]) => void;
   /** Accredit the stopped credential dir (session). Accreditation option. */
   onAccredit?: () => void;
+  /** Host-scoped egress trust (session). */
+  onTrustHosts?: () => void;
+  /** Operator-approved script content by sha256 (until edited, session). */
+  onApproveScripts?: () => void;
 }
 
 /** A tier-1 "Always" option that confirms via a standard tier-2 prompt. */
@@ -121,7 +125,7 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
   // suppressed. The command tier is not. (File prompts' dir umbrella and
   // bash's package-trust option are independent too — the umbrella needs
   // broaderPaths, Trust needs trustPackages.)
-  if (!prompt.includeAlwaysOption && !prompt.includePathsOption && !prompt.trustPackages?.length && !prompt.writeGrantDirs?.length && !prompt.accreditDir) return [];
+  if (!prompt.includeAlwaysOption && !prompt.includePathsOption && !prompt.trustPackages?.length && !prompt.writeGrantDirs?.length && !prompt.accreditDir && !prompt.trustHosts?.length && !prompt.approveScripts?.length) return [];
 
   const { broaderPaths } = prompt;
   const hasBroaderPaths = !!(prompt.includeBroaderOption && broaderPaths && broaderPaths.length > 0);
@@ -139,7 +143,12 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
     const options: AlwaysOption[] = [];
     if (!prompt.pathOptionCovered) {
       options.push(
-        confirmOpt(`Always (path): ${prompt.alwaysLabel}`, prompt.tier2Everything, () => { cb.onAlways(); return "always"; }),
+        confirmOpt(
+          `Always (path): ${prompt.alwaysLabel}`,
+          prompt.tier2Everything,
+          () => { cb.onAlways(); return "always"; },
+          !prompt.isWriteOp,
+        ),
       );
     }
     if (!prompt.fileOptionCovered) {
@@ -167,6 +176,7 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
             ?? `Auto-allow this session:\n  ${shortenHomePath(broaderPaths![0].dir)}/*`,
         },
         () => { cb.onAlwaysBroader?.(broaderPaths![0].dir); return "always"; },
+        !prompt.isWriteOp,
       ),
     );
     if (broaderPaths!.length > 1) {
@@ -182,11 +192,16 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
   // *Covered flags: the option's scope already has a standing session grant
   // (file prompts only — bash/tool prompts never set them).
   if (prompt.includeAlwaysOption && !prompt.pathOptionCovered) {
+    const isReadDirPrimary =
+      !prompt.isWriteOp &&
+      (prompt.includeFileOption ||
+        (!prompt.includePathsOption && prompt.pathGrantDirs.length > 0 && /^Read /.test(prompt.alwaysLabel)));
     options.push(
       confirmOpt(
         prompt.includeFileOption ? `Always (path): ${prompt.alwaysLabel}` : `Always: ${prompt.alwaysLabel}`,
         primaryConfig,
         () => { cb.onAlways(); return "always"; },
+        isReadDirPrimary,
       ),
     );
   }
@@ -250,6 +265,35 @@ function buildAlwaysOptions(prompt: BuiltPrompt, cb: AlwaysCallbacks): AlwaysOpt
       ),
     );
   }
+  if (prompt.trustHosts?.length && cb.onTrustHosts) {
+    options.push(
+      confirmOpt(
+        `Trust host: ${prompt.trustHosts.join(", ")}`,
+        {
+          title: "Confirm Trust Host",
+          body: `Let the judge review egress to these hosts this session (force-push / curl|sh stay blocked):\n${prompt.trustHosts.map((h) => `  • ${h}`).join("\n")}`,
+        },
+        () => { cb.onTrustHosts?.(); return "always"; },
+        true,
+      ),
+    );
+  }
+  if (prompt.approveScripts?.length && cb.onApproveScripts) {
+    const names = prompt.approveScripts.map((s) => shortenHomePath(s.path));
+    options.push(
+      confirmOpt(
+        `Approve script (until edited): ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}`,
+        {
+          title: "Confirm Script Approval",
+          body:
+            `Approve exact script content this session (floor bars still apply; any edit re-judges):\n` +
+            prompt.approveScripts.map((s) => `  • ${shortenHomePath(s.path)} (${s.sha.slice(0, 12)})`).join("\n"),
+        },
+        () => { cb.onApproveScripts?.(); return "always"; },
+        true,
+      ),
+    );
+  }
   return options;
 }
 
@@ -282,9 +326,13 @@ async function runBroaderUmbrella(
   const chosen = broaderPaths[subIdx + startIdx];
   const action = chosen.label.split(" ")[0];
   const isWrite = action !== "Read";
-  const body = isWrite
-    ? `Auto-allow ${action.toLowerCase()} (and read) this session:\n  ${shortenHomePath(chosen.dir)}/*`
-    : `Auto-allow read this session:\n  ${shortenHomePath(chosen.dir)}/*`;
+  // Selecting a specific read-only parent directory in the sub-menu is already
+  // an explicit second click — skip a 3rd modal; keep Tier-2 for broader writes.
+  if (!isWrite) {
+    onAlwaysBroader?.(chosen.dir);
+    return "always";
+  }
+  const body = `Auto-allow ${action.toLowerCase()} (and read) this session:\n  ${shortenHomePath(chosen.dir)}/*`;
 
   if (await confirmAlways(ctx, "Confirm Always Allow", body)) {
     onAlwaysBroader?.(chosen.dir);
@@ -328,8 +376,20 @@ export async function twoTierAlwaysPrompt(
   retryJudge?: JudgeRetry,
   onWriteGrant?: (dirs?: string[]) => void,
   onAccredit?: () => void,
+  onTrustHosts?: () => void,
+  onApproveScripts?: () => void,
 ): Promise<PromptResult> {
-  const callbacks: AlwaysCallbacks = { onAlways, onAlwaysPaths, onAlwaysFile, onAlwaysBroader, onTrust, onWriteGrant, onAccredit };
+  const callbacks: AlwaysCallbacks = {
+    onAlways,
+    onAlwaysPaths,
+    onAlwaysFile,
+    onAlwaysBroader,
+    onTrust,
+    onWriteGrant,
+    onAccredit,
+    onTrustHosts,
+    onApproveScripts,
+  };
   let options = buildAlwaysOptions(prompt, callbacks);
 
   // Count this prompt once — not once per loop iteration (Back from tier-2

@@ -34,7 +34,8 @@
  */
 import path from "node:path";
 import fs from "node:fs";
-import { warnPaths } from "../config";
+import { warnPaths, PROC_SECRET_RE } from "../config";
+export { PROC_SECRET_RE };
 import { logGlobVerifyError } from "../config/logging";
 import { expandTilde, under, isUnresolvedPath } from "./path-util";
 import { braceVariants } from "./brace";
@@ -57,7 +58,7 @@ import {
  * authored lowercase. On a case-sensitive volume the variants are other files,
  * and the cost of matching them is one prompt (the warn tier never blocks).
  */
-export const CREDENTIAL_SCAN_RE = /\.(?:ssh|gnupg|gpg|vault|secret|secrets|env|envrc|aws|gcloud|azure|git-credentials|hg|netrc|npmrc|pypirc|docker|pem)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/i;
+export const CREDENTIAL_SCAN_RE = /\.(?:ssh|gnupg|gpg|vault|secret|secrets|env|envrc|aws|gcloud|azure|git-credentials|hg|netrc|npmrc|pypirc|docker|pem)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\/proc\/(?:[^/\s]+\/(?:task\/[^/\s]+\/)?(?:environ|cmdline|maps|smaps|mem|pagemap|auxv|stack|syscall|fd|fdinfo|root|cwd|exe|attr)|kcore|keys|kmsg|kallsyms)\b/i;
 
 /**
  * Marker prefix for a warn raised by a FAILED GLOB-EXPANSION PROBE (the
@@ -76,13 +77,6 @@ export function isGlobUnverified(value: string | null | undefined): boolean {
 export function globUnverifiedToken(value: string | null | undefined): string {
   return typeof value === "string" ? value.slice(GLOB_UNVERIFIED_PREFIX.length) : "";
 }
-
-/** Pseudo-fs files that hold secrets — not in `warnPaths` (name-based) but the
- *  same class §4.3 refuses to judge (the Oct-18 ledger has a real stop on
- *  `/proc/<pid>/environ`, and the pseudo-fs read class is what this floor now
- *  lets intent through). Lives here, beside the credential ceiling that also
- *  refuses them, so the class has one owner rather than a regex per call site. */
-export const PROC_SECRET_RE = /\/proc\/[^/]+\/(environ|cmdline)\b/;
 
 /** `warnPaths` suffix globs, as their lowercased suffix (`*.pem` → `.pem`). */
 const SUFFIX_RULES_CI = warnPaths
@@ -477,10 +471,13 @@ export function checkBareRelativeTokens(
     probePath(path.join(cwdReal, t), cwdReal);
   };
 
-  const checkOne = (t: string): void => {
+  const checkOne = (t: string, allowGlob: boolean): void => {
     // Globs are expanded and probed below — bash expands them at runtime,
     // so a shipped symlink behind a glob is the same threat as the name.
-    if (/[*?\[\]]/.test(t)) { checkGlob(t); return; }
+    // Only expand when the source token actually had unquoted glob chars
+    // (a quoted word glued to `;` like `python3 -c "...['k']...";` has
+    // quotedWhole=false due to `;`, yet its `[` is quoted and never globs).
+    if (allowGlob && /[*?\[\]]/.test(t)) { checkGlob(t); return; }
     checkLiteral(t);
   };
 
@@ -496,7 +493,7 @@ export function checkBareRelativeTokens(
   for (let i = 1; i < tokens.length; i++) {
     const raw = tokens[i];
     const tok = typeof raw === "string"
-      ? { text: raw, quoted: false, unquotedGlob: false, quotedWhole: false }
+      ? { text: raw, quoted: false, unquotedGlob: true, quotedWhole: false }
       : raw;
     if (tok.quotedWhole) {
       if (tok.unquotedGlob) checkGlob(tok.text);
@@ -507,7 +504,7 @@ export function checkBareRelativeTokens(
       .split(/[;&|<>]+/)
       .map(p => p.replace(/\)+$/, ""))
       .filter(Boolean);
-    for (const p of parts) checkOne(p);
+    for (const p of parts) checkOne(p, tok.unquotedGlob);
   }
   return warned;
 }
@@ -803,7 +800,7 @@ export function checkCommandForCredentialPaths(
       // id_rs? → id_rsa). Skipped for a wholly quoted word: quoted globs
       // cannot expand at runtime (`grep ".*" f` is a pattern, `cat "s*sh"` a
       // literal name), while unquoted ones keep the check (`cat */id_rsa`).
-      if (!word.quotedWhole) {
+      if (!word.quotedWhole && (word.unquotedGlob || word.unquotedBrace)) {
         const globRule = globRuleForWord(token);
         // A glob-decoded name proves something credential-shaped is reachable
         // without naming which file — nothing to accredit (G4/G5).

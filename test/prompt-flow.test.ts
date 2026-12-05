@@ -222,7 +222,7 @@ describe("/dspat active", () => {
     expect(verdictMock).toHaveBeenCalledTimes(1);
     expect(stage2Mock).toHaveBeenCalledTimes(1);
     // Final verdict = stage 2's (the stage is the marker).
-    expect(shownPrompt().body).toContain("\nConfirmed: scoped temp cleanup.\n→ APPROVE (low, s2)");
+    expect(shownPrompt().body).toContain("\n✓ APPROVE (low, +ctx): Confirmed: scoped temp cleanup.");
     expect(judgeArg()).toBeUndefined();
   });
 
@@ -241,7 +241,7 @@ describe("/dspat active", () => {
     });
     await showPrompt(bashDecision(), ctx, store);
     const body = shownPrompt().body;
-    expect(body).toContain("\nTarget escapes the cwd — unscoped delete.\n→ REJECT (high, s2)");
+    expect(body).toContain("\n✗ REJECT (high, +ctx): Target escapes the cwd — unscoped delete.");
     expect(body).not.toContain("Looks like a temp cleanup.");
   });
 
@@ -254,7 +254,7 @@ describe("/dspat active", () => {
     });
     stage2Mock.mockResolvedValue(null);
     await showPrompt(bashDecision(), ctx, store);
-    expect(shownPrompt().body).toContain("\nRemoves a temp file.\n→ APPROVE (low, s1)");
+    expect(shownPrompt().body).toContain("\n✓ APPROVE (low): Removes a temp file.");
   });
 
   it("D17: stage 1 failed → stage 2 verdict shown", async () => {
@@ -266,7 +266,7 @@ describe("/dspat active", () => {
       risk: "medium",
     });
     await showPrompt(bashDecision(), ctx, store);
-    expect(shownPrompt().body).toContain("\nSession context shows a bounded target.\n→ APPROVE (medium, s2)");
+    expect(shownPrompt().body).toContain("\n✓ APPROVE (medium, +ctx): Session context shows a bounded target.");
   });
 
   it("defer verdict (final stage) → DEFER, not REJECT (the model could not verify — a different signal)", async () => {
@@ -278,7 +278,7 @@ describe("/dspat active", () => {
     });
     await showPrompt(bashDecision(), ctx, store);
     const body = shownPrompt().body;
-    expect(body).toContain("\nTruncated output hides the target list.\n→ DEFER (medium, s2)");
+    expect(body).toContain("\n⚠ DEFER (medium, +ctx): Truncated output hides the target list.");
     expect(body).not.toContain("REJECT");
     expect(judgeArg()).toBeUndefined();
   });
@@ -435,7 +435,7 @@ describe("/dspa fall-through", () => {
       stage: 1,
     };
     await showPrompt(bashDecision(), ctx, store, dspa);
-    expect(shownPrompt().body).toContain("B\n\nE.\n→ APPROVE (medium, s1) · risk > low");
+    expect(shownPrompt().body).toContain("B\n✓ APPROVE (medium · risk > low): E.");
     // The title is what stays visible when the body scrolls, so it carries the
     // decline reason, not the operation's category ("Bash").
     expect(shownPrompt().title).toBe("DSPA · risk > low");
@@ -474,7 +474,7 @@ describe("/dspa fall-through", () => {
       ctx, store, dspa,
     );
     expect(shownPrompt().title).toBe("T");
-    expect(shownPrompt().body).toContain("→ REJECT (high, s2)");
+    expect(shownPrompt().body).toContain("✗ REJECT (high, +ctx)");
   });
 
   it("gate ok, deny verdict → REJECT without the not-auto-allowed note", async () => {
@@ -485,7 +485,7 @@ describe("/dspa fall-through", () => {
     };
     await showPrompt(bashDecision(), ctx, store, dspa);
     const body = shownPrompt().body;
-    expect(body).toContain("→ REJECT (high, s2)");
+    expect(body).toContain("✗ REJECT (high, +ctx)");
     expect(body).not.toContain("risk >");
     expect(shownPrompt().title).toBe("DSPA · judge deny (high)");
   });
@@ -524,7 +524,7 @@ describe("/dspa fall-through", () => {
     expect(shownPrompt().title).toBe("DSPA · untrusted package (npx evil-pkg)");
     // The verdict block leads the body (the freshest word on the operation),
     // blank-line separated from the floor's signal bullets — different speakers.
-    expect(body).toContain("Dev tool in use this session.\n→ APPROVE (low, s2) · advisory\n\nB");
+    expect(body).toContain("✓ APPROVE (low, +ctx · advisory): Dev tool in use this session.\nB");
     // the prompt offers the Trust option for the fetchable form
     expect((shownPrompt() as any).trustPackages).toEqual(["evil-pkg"]);
   });
@@ -730,7 +730,7 @@ describe("Judge again wiring (dspa fall-through)", () => {
     await showPrompt(bashDecision(), ctx, store, fallthrough({ ok: true }, defer1, 1, "stage 2 unavailable"), request);
     const r = await retryArg()!.retry();
     expect(r.autoAllowed).toBe(false);
-    expect(r.body).toContain("→ APPROVE (high, s2) · risk > medium");
+    expect(r.body).toContain("✓ APPROVE (high, +ctx · risk > medium): E2.");
   });
 
   it("retry() with a failed stage-2 call → replacement body with the failure note", async () => {

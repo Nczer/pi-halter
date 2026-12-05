@@ -361,4 +361,34 @@ describe("executedScriptPaths (D13 floor knowledge)", () => {
     expect(executedScriptPaths(await analyze("bash -c 'echo hi'"), tmp)).toEqual([]);
     expect(executedScriptPaths(await analyze("python3 $SCRIPT"), tmp)).toEqual([]);
   });
+
+  it("extracts scripts from non-first pipeline stages (seq | xargs nice script.sh)", async () => {
+    const ocr = path.join(tmp, "ocr_page.sh");
+    fs.writeFileSync(ocr, "#!/bin/bash\necho ocr\n");
+    const a = await analyze(`seq 1 5 | xargs -P4 -n1 nice -n 10 ${ocr}`);
+    expect(executedScriptPaths(a, tmp)).toEqual([ocr]);
+    expect(findExecutedScripts(a, tmp).map((s) => s.path)).toEqual([ocr]);
+  });
+
+  it("extracts scripts behind xargs -I {} value flags in pipelines", async () => {
+    const run = path.join(tmp, "run.sh");
+    fs.writeFileSync(run, "#!/bin/bash\necho $1\n");
+    const a = await analyze(`printf 'a\\n' | xargs -I {} bash ${run} {}`);
+    expect(executedScriptPaths(a, tmp)).toEqual([run]);
+    expect(findExecutedScripts(a, tmp).map((s) => s.path)).toEqual([run]);
+  });
+
+  it("threads cd into a backgrounded && chain so relative scripts resolve (and restores parent cwd after &)", async () => {
+    const sub = path.join(tmp, "wine-build");
+    fs.mkdirSync(sub);
+    const build = path.join(sub, "build-wine.sh");
+    fs.writeFileSync(build, "#!/bin/bash\necho building\n");
+    const after = path.join(tmp, "after.sh");
+    fs.writeFileSync(after, "#!/bin/bash\necho after\n");
+    const a = await analyze(
+      `cd ${sub} && setsid nohup env JOBS=12 NICE=15 ./build-wine.sh > /tmp/winebuild.log 2>&1 < /dev/null & bash ./after.sh`,
+    );
+    expect(executedScriptPaths(a, tmp)).toEqual([build, after]);
+    expect(findExecutedScripts(a, tmp).map((s) => s.path)).toEqual([build, after]);
+  });
 });

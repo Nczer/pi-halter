@@ -410,6 +410,11 @@ export function trackEffectiveCwd(
   const stmtStarts: CwdBase[] = [bases[0]];
   // Distinct conditional-branch cd targets since the last definite cd, per depth.
   const branchCds: Set<string>[] = [new Set()];
+  // Saved parent state while inside a backgrounded subshell list (`cd X && Y &`).
+  // A backgrounded list runs in its own subshell: `cd X` applies to later
+  // segments inside THAT backgrounded list (e.g. `cd /dir && ./build.sh &`),
+  // and the parent base is restored once the backgrounded list ends.
+  let bgSaved: { depth: number; base: CwdBase; stmtStart: CwdBase; branchCd: Set<string> } | null = null;
   const homeFixed = homeReassigned(segments, assignments);
   // Same rule as cdBaseBounds: no command text → the writers scan cannot run →
   // a `$VAR` cd target stays unknown.
@@ -422,18 +427,37 @@ export function trackEffectiveCwd(
     // if every enclosing node produced it, so depth changes are well-formed.
     while (depth < d) { bases.push(bases[depth]); stmtStarts.push(bases[depth]); branchCds.push(new Set()); depth++; }
     while (depth > d) { bases.pop(); stmtStarts.pop(); branchCds.pop(); depth--; }
-    if (seg.precedingOp === ";") stmtStarts[depth] = bases[depth];
+    if (bgSaved !== null && bgSaved.depth > depth) {
+      bgSaved = null;
+    }
+    if (
+      bgSaved !== null &&
+      bgSaved.depth === depth &&
+      (!seg.backgrounded || seg.precedingOp === "&" || seg.precedingOp === ";")
+    ) {
+      bases[depth] = bgSaved.base;
+      stmtStarts[depth] = bgSaved.stmtStart;
+      branchCds[depth] = bgSaved.branchCd;
+      bgSaved = null;
+    }
+    if (seg.precedingOp === ";" || seg.precedingOp === "&") stmtStarts[depth] = bases[depth];
     // The branch segment's runtime cwd is wherever the statement left it —
     // branch-dependent (unknown) only if a cd earlier in the statement could
     // have changed the base. No cd / provably-failed cd → the tracked base
     // holds (the statement's runtime cwd is exactly the tracked one).
     const preBase = bases[depth];
-    const terminated = seg.precedingOp === "||" && preBase !== stmtStarts[depth] && isShellExit(seg);
+    const terminated =
+      !seg.backgrounded && seg.precedingOp === "||" && preBase !== stmtStarts[depth] && isShellExit(seg);
     if (seg.precedingOp === "||" && preBase !== stmtStarts[depth]) bases[depth] = null;
     result.push(bases[depth]);
-    // Backgrounded branch → its own subshell exits, the outer base is untouched
-    // (and nothing was proven about the left side): no restore.
-    if (seg.backgrounded) continue;
+    if (seg.backgrounded && bgSaved === null) {
+      bgSaved = {
+        depth,
+        base: bases[depth],
+        stmtStart: stmtStarts[depth],
+        branchCd: new Set(branchCds[depth]),
+      };
+    }
     const r = resolveCdTarget(seg, bases[depth], homeFixed, binds ? { segments, idx, ...binds } : undefined);
     if (r.kind === "thread") {
       // A branch-dependent cd may not have run: it threads only over a base

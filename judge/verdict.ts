@@ -291,7 +291,7 @@ async function runJudgeStage(
       else {
         ctx.ui.setWidget("judge", (_tui, theme) => ({
           render: (width: number) => [
-            truncateToWidth(theme.fg("muted", `⏳ Judge: stage ${stage} — explaining…`), width),
+            truncateToWidth(theme.fg("muted", stage === 2 ? "⏳ Judging +ctx…" : "⏳ Judging…"), width),
           ],
           invalidate: () => {},
         }), { placement: "belowEditor" });
@@ -324,7 +324,13 @@ async function runJudgeStage(
         timeoutMs: stage === 2 ? Math.round(settings.timeoutMs * STAGE2_TIMEOUT_FACTOR) : settings.timeoutMs,
         thinking: settings.thinking,
         systemPrompt: stage === 2 ? JUDGE_STAGE2_SYSTEM_PROMPT : undefined,
-        extraPacket: stage === 2 ? buildSessionContext(ctx, store) : undefined,
+        extraPacket:
+          stage === 2
+            ? buildSessionContext(ctx, store) +
+              (pd.type === "bash"
+                ? "\n\nFor this bash intent review, populate `paths` with every absolute filesystem path the operation touches ([] if none) and `writes` with the written/created/deleted subset ([] if read-only)."
+                : "")
+            : undefined,
         uncached: stage === 2,
       });
     } catch {
@@ -475,10 +481,18 @@ export function judgeVerdictBlock(
     verdict.approve === "approve" ? "APPROVE"
     : verdict.approve === "defer" ? "DEFER"
     : "REJECT";
-  const risk = verdict.risk ? `${verdict.risk}, ` : "";
+  const icon =
+    verdict.approve === "approve" ? "✓"
+    : verdict.approve === "defer" ? "⚠"
+    : "✗";
+  const parts: string[] = [];
+  if (verdict.risk) parts.push(verdict.risk);
+  if (stage === 2) parts.push("+ctx");
   // D32: `cached` says the verdict was not freshly produced — stage 1's LRU
   // hit or the session's script verdict (D32). The operator decides on the
   // same line either way, but must be able to tell a re-read from a judgment.
-  const cache = verdict.cached ? " cached" : "";
-  return `${verdict.explanation}\n→ ${suggestion} (${risk}s${stage}${cache})${note ? ` · ${note}` : ""}`;
+  if (verdict.cached) parts.push("cached");
+  const head = parts.join(", ");
+  const meta = `${head}${note ? (head ? ` · ${note}` : note) : ""}`;
+  return `${icon} ${suggestion}${meta ? ` (${meta})` : ""}: ${verdict.explanation}`;
 }

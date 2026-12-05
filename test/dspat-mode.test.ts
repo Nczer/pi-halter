@@ -140,9 +140,9 @@ describe("status (unified halter status — see widget.ts)", () => {
     expect(status()).toBe("◎ DSPAT");
     const before = status();
     setDspatJudging(1, ctx); // transition — the stage paints inline
-    expect(status()).toBe(before + " — judging stage 1…");
+    expect(status()).toBe(before + " — judging…");
     setDspatJudging(2, ctx); // stage switch — the painted stage follows
-    expect(status()).toBe(before + " — judging stage 2…");
+    expect(status()).toBe(before + " — judging +ctx…");
     setDspatJudging(null, ctx); // cleared — bare line returns
     expect(status()).toBe(before);
   });

@@ -29,6 +29,43 @@ export function registerConfigTrustedPackages(pkgs: unknown): void {
   }
 }
 
+/** Normalize a hostname for trust lookup/storage (lowercase, strip userinfo/port/brackets).
+ *  Returns null on empty, wildcard, or shell-computed strings. */
+export function normalizeTrustedHost(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  let h = raw.trim().toLowerCase();
+  if (!h || /[\s/$`*?{}]/.test(h)) return null;
+  const at = h.lastIndexOf("@");
+  if (at >= 0) h = h.slice(at + 1);
+  if (h.startsWith("[")) {
+    const close = h.indexOf("]");
+    if (close < 0) return null;
+    const rest = h.slice(close + 1);
+    if (rest !== "" && !/^:\d+$/.test(rest)) return null;
+    h = h.slice(1, close);
+  } else {
+    const colon = h.indexOf(":");
+    if (colon >= 0) h = h.slice(0, colon);
+  }
+  if (!h || /[\[\]]/.test(h) || h === "." || h.startsWith(".") || h.endsWith(".")) return null;
+  return h;
+}
+
+const configTrustedHosts = new Set<string>();
+
+export function registerConfigTrustedHosts(hosts: unknown): void {
+  configTrustedHosts.clear();
+  if (!Array.isArray(hosts)) return;
+  for (const raw of hosts) {
+    const h = normalizeTrustedHost(String(raw ?? ""));
+    if (h) configTrustedHosts.add(h);
+  }
+}
+
+export function listConfigTrustedHosts(): Set<string> {
+  return new Set(configTrustedHosts);
+}
+
 // ── Allow rules ──
 
 /** Structured rules for what to auto-allow on "always" confirmation. */
@@ -76,6 +113,17 @@ export interface Store {
   hasTrustedPackage(pkg: string): boolean;
   /** D10: trust a bare package name for the session (prompt's "Trust" option). */
   trustPackage(pkg: string): void;
+  /** Host-scoped egress trust: lets non-fetch egress to this concrete hostname
+   *  stand down from the floor to the judge (still never clears [Absolute] bars). */
+  hasTrustedHost(host: string): boolean;
+  /** Trust a concrete egress hostname for the rest of the session. */
+  trustHost(host: string): void;
+  /** Operator-approved script content for the session, keyed by canonical path
+   *  and sha256 hex digest. Any edit to the file changes its hash and invalidates
+   *  the approval automatically; floor bars still apply on every run. */
+  approveScriptSha(resolvedPath: string, sha256: string): void;
+  hasApprovedScriptSha(resolvedPath: string, sha256: string): boolean;
+  listApprovedScriptShas(): Map<string, string>;
   /**
    * (docs/dspa-intent-floor.md §8 3.42 build notes): read dirs LEARNED by the dspa intent
    * pass. Same effect as the prompt's "Always (paths)" click — the dir enters
@@ -145,6 +193,8 @@ export interface Store {
   listToolGrants(): Set<string>;
   /** D10: trusted package names (widget renders these alongside bash grants). */
   listTrustedPackages(): Set<string>;
+  /** Session-trusted egress hostnames. */
+  listTrustedHosts(): Set<string>;
   /** Intent-learned read dirs (see addLearnedReadDirs). */
   listLearnedReadDirs(): Set<string>;
   /** Accredited dirs (see accreditDir) — the widget renders these. */
@@ -180,6 +230,8 @@ export function createStore(nowFn = Date.now): Store {
   const toolGrants = new Set<string>();
   const toolGrantModels = new Map<string, string>();
   const trustedPackages = new Set<string>();
+  const trustedHosts = new Set<string>();
+  const approvedScriptShas = new Map<string, string>();
   const learnedReadDirs = new Set<string>();
   const accreditedDirs = new Set<string>();
   const confirmedResolutions = new Map<string, string[]>();
@@ -238,6 +290,24 @@ export function createStore(nowFn = Date.now): Store {
     recordToolGrantModel(g, modelId) { toolGrantModels.set(g, modelId); },
     hasTrustedPackage(pkg) { return trustedPackages.has(pkg) || configTrustedPackages.has(pkg); },
     trustPackage(pkg) { trustedPackages.add(pkg); },
+    hasTrustedHost(host) {
+      const h = normalizeTrustedHost(host);
+      return h !== null && (trustedHosts.has(h) || configTrustedHosts.has(h));
+    },
+    trustHost(host) {
+      const h = normalizeTrustedHost(host);
+      if (h) trustedHosts.add(h);
+    },
+    approveScriptSha(resolvedPath, sha256) {
+      if (!resolvedPath || !sha256 || isUnresolvedPath(resolvedPath)) return;
+      approvedScriptShas.set(canonStorePath(resolvedPath), sha256);
+    },
+    hasApprovedScriptSha(resolvedPath, sha256) {
+      if (!resolvedPath || !sha256 || isUnresolvedPath(resolvedPath)) return false;
+      const key = canonStorePath(resolvedPath);
+      return approvedScriptShas.get(key) === sha256;
+    },
+    listApprovedScriptShas() { return new Map(approvedScriptShas); },
     addLearnedReadDirs(dirs) {
       const fresh: string[] = [];
       for (const d of dirs) {
@@ -367,6 +437,7 @@ export function createStore(nowFn = Date.now): Store {
     listAllowedWritePaths() { return new Set(writePaths); },
     listToolGrants() { return new Set(toolGrants); },
     listTrustedPackages() { return new Set(trustedPackages); },
+    listTrustedHosts() { return new Set(trustedHosts); },
     listLearnedReadDirs() { return new Set(learnedReadDirs); },
     listAccreditedDirs() { return new Set(accreditedDirs); },
 
@@ -385,6 +456,8 @@ export function createStore(nowFn = Date.now): Store {
       toolGrants.clear();
       toolGrantModels.clear();
       trustedPackages.clear();
+      trustedHosts.clear();
+      approvedScriptShas.clear();
       learnedReadDirs.clear();
       accreditedDirs.clear();
       confirmedResolutions.clear();

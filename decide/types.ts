@@ -37,6 +37,7 @@ export type StopClass =
   | "absolute-bar"
   | "dangerous"
   | "tool-consent"
+  | "sandbox-bypass"
   | "judge-declined"
   | "judge-failed"
   | "judge-unauthorized";
@@ -47,6 +48,13 @@ export interface BashRequest {
   type: "bash";
   command: string;
   cwd: string;
+  /** Tool call id from pi's `tool_call` event — used to hand off OS-sandbox
+   *  execution plans to the wrapped `bash` tool without mutating `command`. */
+  toolCallId?: string;
+  /** True when the agent explicitly requested unsandboxed host execution for
+   *  this single call (e.g. retrying after a sandbox restriction error).
+   *  Skips the OS sandbox fast-path and always prompts the user. */
+  bypassSandbox?: boolean;
 }
 
 export interface FileRequest {

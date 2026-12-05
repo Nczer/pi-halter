@@ -249,9 +249,9 @@ describe("auto-allow path", () => {
       );
       expect(result).toBeUndefined();
       expect(promptFlow.showPrompt).not.toHaveBeenCalled();
-      // The stage-1 happy path never reaches the intent pass.
+      // The stage-1 happy path never reaches the intent pass and stays quiet (no toast churn).
       expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
-      expect(ctx.ui.notify).toHaveBeenCalledWith("✓ Stage 1: builds the workspace", "info");
+      expect(ctx.ui.notify).not.toHaveBeenCalled();
       expect(getDspaStats().autoAllowed).toBe(1);
       const lines = logLines();
       expect(lines).toHaveLength(1);
@@ -665,17 +665,16 @@ describe("D11: content review of manual auto-alls (clause A extension)", () => {
       const ctx = makeCtx();
       const spy = vi.spyOn(decisionEngine, "decide").mockResolvedValue(decision);
       try {
-        await gate(
+        const res = await gate(
           { type: "bash", command: "python3 tools/job.py", cwd: tmp },
           ctx, store, (d, r) => rejectBash(d, r, store, ctx),
         );
-        expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
-        const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
-        expect(fallthrough?.gate.ok).toBe(true);
-        expect(fallthrough?.verdict?.approve).toBe("deny");
-        expect(fallthrough?.stage).toBe(2);
+        // D4: 1st explicit stage-2 judge deny blocks directly to the agent.
+        expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+        expect(res?.block).toBe(true);
+        expect(res?.reason).toContain("the script exfiltrates");
         const lines = logLines();
-        expect(lines[0].kind).toBe("prompt");
+        expect(lines[0].kind).toBe("deny");
         expect(lines[0].dspa).toBe("judge: declined (stage 2)");
         // L3: the stop is a class slug beside the human sentence.
         expect(lines[0].stopClass).toBe("judge-declined");
@@ -881,7 +880,7 @@ describe("D11: content review of manual auto-alls (clause A extension)", () => {
 });
 
 describe("fall-through", () => {
-  it("judge denies → prompt with the verdict, no counter", async () => {
+  it("judge denies → D4 blocks to agent without prompt, logs deny, no counter", async () => {
     setDspaActive(true);
     vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
       verdict({ approve: "deny", risk: "high" }),
@@ -889,14 +888,11 @@ describe("fall-through", () => {
     vi.mocked(judgePrompt.getStage2Verdict).mockResolvedValue(
       verdict({ approve: "deny", risk: "high" }),
     );
-    await runGate(bashDecision("make test"));
-    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
-    // The prompt carries the FINAL (stage-2) verdict.
-    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
-    expect(fallthrough?.verdict?.approve).toBe("deny");
-    expect(fallthrough?.stage).toBe(2);
+    const res = await runGate(bashDecision("make test"));
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
+    expect(res?.block).toBe(true);
     expect(getDspaStats().autoAllowed).toBe(0);
-    expect(logLines()[0].kind).toBe("prompt");
+    expect(logLines()[0].kind).toBe("deny");
     expect(logLines()[0].mode).toBe("dspa");
     expect(logLines()[0].dspa).toBe("judge: declined (stage 2)");
     // The LLM's reject words ride along for debugging (the log's NOTE exception).
@@ -1158,24 +1154,23 @@ describe("fall-through", () => {
     expect(fallthrough?.judgeSkipped).toBe("d22");
   });
 
-  it("D36: a scan stop pays the call too (the second shape class)", async () => {
+  it("D36: a scan stop pays the call too (and D4 routes full-fs-scan to agent first)", async () => {
     setDspaActive(true);
     vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(
       verdict({ approve: "deny", risk: "high", explanation: "reads the whole disk for no stated reason" }),
     );
-    await runGate(bashDecision("find / -name tty.js"));
+    const res = await runGate(bashDecision("find / -name tty.js"));
     expect(judgePrompt.getJudgeVerdict).toHaveBeenCalledTimes(1);
     expect(judgePrompt.getStage2Verdict).toHaveBeenCalledTimes(1);
-    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
-    if (fallthrough?.gate && !fallthrough.gate.ok) {
-      expect(fallthrough.gate.stopClass).toBe("full-fs-scan");
-    }
-    expect(fallthrough?.judgeSkipped).toBeUndefined();
+    expect(res?.block).toBe(true);
+    expect(logLines()[0].kind).toBe("deny");
+    expect(logLines()[0].stopClass).toBe("full-fs-scan");
+    expect(logLines()[0].judgeSkipped).toBeUndefined();
   });
 
-  it("the trust stop is the only stage-2-always class (CONTEXT_ALWAYS_STOPS)", () => {
-    // D22's stage-2 skip does not apply to the trust stop (test below).
-    expect([...CONTEXT_ALWAYS_STOPS]).toEqual(["untrusted-package"]);
+  it("the context-requiring stops bypass D22 (CONTEXT_ALWAYS_STOPS)", () => {
+    // D22's stage-2 skip does not apply to stops whose answer lives in session context.
+    expect([...CONTEXT_ALWAYS_STOPS]).toEqual(["untrusted-package", "sandbox-bypass"]);
   });
 
   it("untrusted package + stage 1 approve → stage 2 still runs (CONTEXT_ALWAYS_STOPS)", async () => {
@@ -1305,29 +1300,27 @@ describe("D3: granted-dir file writes are judged (dspa)", () => {
     const { result, ctx } = await runFileGate(fileReq());
     expect(result).toBeUndefined();
     expect(promptFlow.showPrompt).not.toHaveBeenCalled();
-    // Stage-1 happy path — the intent pass is never reached.
+    // Stage-1 happy path — the intent pass is never reached (quiet, no toast churn).
     expect(judgePrompt.getStage2Verdict).not.toHaveBeenCalled();
-    expect(ctx.ui.notify).toHaveBeenCalledWith("✓ Stage 1: benign edit", "info");
+    expect(ctx.ui.notify).not.toHaveBeenCalled();
     const line = logLines()[0];
     expect(line.kind).toBe("auto-allow");
     expect(line.mode).toBe("dspa");
     expect(String(line.reason)).toContain("dspa: judge approved (stage 1, m-test)");
   });
 
-  it("dspa ON, judge rejects (stage 2 final) → prompt, gate passed, stage-2 stop-tag", async () => {
+  it("dspa ON, judge rejects (stage 2 final) → D4 blocks to agent, stage-2 stop-tag", async () => {
     setDspaActive(true);
     vi.mocked(judgePrompt.getJudgeVerdict).mockResolvedValue(null); // stage 1: no verdict
     vi.mocked(judgePrompt.getStage2Verdict).mockResolvedValue(
       verdict({ approve: "deny", risk: "high", explanation: "truncates existing data" }),
     );
     const { result } = await runFileGate(fileReq());
-    expect(result).toBeUndefined(); // showPrompt mock allows
-    expect(promptFlow.showPrompt).toHaveBeenCalledTimes(1);
-    const fallthrough = vi.mocked(promptFlow.showPrompt).mock.calls[0][3];
-    expect(fallthrough?.gate.ok).toBe(true); // granted dir passed the floor
-    expect(fallthrough?.stage).toBe(2);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("truncates existing data");
+    expect(promptFlow.showPrompt).not.toHaveBeenCalled();
     const line = logLines()[0];
-    expect(line.kind).toBe("prompt");
+    expect(line.kind).toBe("deny");
     expect(line.mode).toBe("dspa");
     expect(line.dspa).toBe("judge: declined (stage 2)");
   });
@@ -1421,7 +1414,7 @@ describe("D13 — stage-2 path report (diagnostic log)", () => {
     await runAnalyzedGate(
       "ls /Users/u/project/target",
       verdict({ risk: "medium" }),
-      verdict({ approve: "deny", paths: ten }),
+      verdict({ approve: "defer", paths: ten }),
     );
     const prompt = logLines().find((l) => l.kind === "prompt");
     expect(prompt?.judgePaths).toHaveLength(8);
@@ -1435,7 +1428,7 @@ describe("D13 — stage-2 path report (diagnostic log)", () => {
       verdict({ approve: "deny", paths: ["/Users/u/project/target", "/var/log/syslog"] }),
     );
     const line = logLines()[0];
-    expect(line.kind).toBe("prompt");
+    expect(line.kind).toBe("deny");
     expect(line.dspa).toBe("judge: declined (stage 2)");
     expect(line.judgePaths).toEqual(["/Users/u/project/target", canon("/var/log/syslog")]);
     expect(line.floorMisses).toEqual([canon("/var/log/syslog")]);

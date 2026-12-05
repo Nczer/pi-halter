@@ -6,7 +6,7 @@ import { allowedReadPaths, allowedWritePaths, pathAwareCommands, SHELL_INTERPRET
 import { resolvePathReal, resolvePathLexical, realpathOfResolved } from "./path-analysis";
 import { pathWord, mintWord, barLocations, type PathWord } from "./path-word";
 import { OPAQUE_VAR_DIR, HOME_TOKEN_RE, expandTilde, expandHomeToken, expandHomeLiterals, under } from "./path-util";
-import { isCwdLocalWord } from "./cwd-local";
+import { isCwdLocalSubstitution, isCwdLocalWord } from "./cwd-local";
 import { resolveDelegatedTokens } from "./wrapper-unwrap";
 import { classifyArgv0 } from "./argv0-path";
 import { homeReassigned, isCwdRelativeWord, isResolvableTarget } from "./cwd-tracking";
@@ -552,6 +552,52 @@ function loopVarReassigned(body: string, varName: string): boolean {
 }
 
 /**
+ * True when `node` sits inside `... | while [IFS=...] read [-r] <varName>; do ... done`
+ * where `<varName>` is not reassigned in the loop body and the upstream pipeline
+ * feeding `while read` satisfies `isCwdLocalSubstitution` (e.g. `grep -rl pat .`
+ * or `find . ...`). Every value read into `varName` is then base-relative.
+ */
+function enclosingWhileReadCwdLocal(node: TSNode, varName: string): boolean {
+  let cur = node.parent;
+  while (cur) {
+    if (cur.type === "while_statement") {
+      let body: string | null = null;
+      let readCmd: TSNode | null = null;
+      for (let i = 0; i < cur.childCount; i++) {
+        const c = cur.child(i);
+        if (!c) continue;
+        if (c.type === "do_group") { body = c.text; break; }
+        if (c.type === "command" && !readCmd) readCmd = c;
+      }
+      if (body !== null && readCmd && !loopVarReassigned(body, varName)) {
+        const cmdName = getCommandName(readCmd);
+        if (cmdName === "read") {
+          const args = extractCommandArgs(readCmd);
+          const vars: string[] = [];
+          let flagsOk = true;
+          for (const a of args) {
+            if (a.startsWith("-")) {
+              if (!/^-[rs]+$/.test(a)) { flagsOk = false; break; }
+              continue;
+            }
+            vars.push(a);
+          }
+          if (flagsOk && vars.length === 1 && vars[0] === varName) {
+            const pipe = cur.parent;
+            if (pipe && pipe.type === "pipeline") {
+              const before = pipe.text.slice(0, cur.startIndex - pipe.startIndex).replace(/\|\s*$/, "").trim();
+              if (before && isCwdLocalSubstitution(before)) return true;
+            }
+          }
+        }
+      }
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/**
  * The in-list words of the NEAREST enclosing for loop that binds `varName`,
  * or null when no such loop exists (a loop binding a different variable is
  * skipped — the reference may bind an outer loop), or when the loop's body
@@ -681,7 +727,7 @@ export interface OpaqueRef {
   /** segIdx -1: segments whose text contains the token's node text; the
    * resolver takes the worst case across them. */
   candidates?: number[];
-  kind: "opaque" | "cwdLocal" | "pinned" | "loopList";
+  kind: "opaque" | "cwdLocal" | "pinned" | "loopList" | "loopExpr";
   /** kind "pinned": the directory every expansion lands under (realpath'd). */
   prefixDir?: string;
   /** kind "loopList": the literal value of each expansion (in-list word;
@@ -851,8 +897,23 @@ function opaqueRef(node: TSNode, arg: string, cwd: string, segIdx: number, segme
       if (inList.every(isCwdLocalRelWord)) {
         return mk("cwdLocal");
       }
+      // Variable-expression in-list (`for x in $f`, `for x in "$a" "$b"`):
+      // delegate resolution of each word (plus optional `/rest` tail) to the
+      // assignment resolver so `f=$(find . ...); for x in $f` stays cwdLocal.
+      if (inList.every(w => {
+        const u = w.length >= 2 && w.startsWith('"') && w.endsWith('"') ? w.slice(1, -1) : w;
+        return /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(u);
+      })) {
+        const exprWords = inList.map(w => {
+          const u = w.length >= 2 && w.startsWith('"') && w.endsWith('"') ? w.slice(1, -1) : w;
+          return ref.rest !== null ? `${u}/${ref.rest}` : u;
+        });
+        return mk("loopExpr", undefined, exprWords);
+      }
       // Mixed (bare + root-pinned) or expanded in-list — the value set spans
       // bases — opaque (the resolver may still bind a prefixed form below).
+    } else if (enclosingWhileReadCwdLocal(node, ref.name)) {
+      return mk("cwdLocal");
     }
   }
   // Trailing form: static prefix + loop-bound reference (+ expansion-free
@@ -2063,6 +2124,14 @@ function curlMetadataArgIndices(args: string[]): Set<number> {
  */
 export function nonFileArgIndices(cmdName: string, args: string[]): Set<number> {
   const skip = new Set<number>();
+  // `df` only queries statvfs mount-point capacity (never reads file contents
+  // or lists directories), so `df -h /` must not flag `/` as an unanchored read.
+  if (cmdName === "df") {
+    for (let ai = 0; ai < args.length; ai++) {
+      if (args[ai] === "/") skip.add(ai);
+    }
+    return skip;
+  }
   const sedScripts = cmdName === "sed" ? sedScriptArgIndices(args) : null;
   const grepPatterns = cmdName === "grep" || cmdName === "rg" || cmdName === "egrep" || cmdName === "fgrep"
     ? searchPatternArgIndices(cmdName, args)
@@ -2200,6 +2269,9 @@ function bodyPaths(
         if (!leftIsLiteral && root && !fs.existsSync("/" + root)) continue;
       }
     }
+    // HTTP API route literals (`/v1/status`, `/v2/models`) inside script prose
+    // or URL fragments are not filesystem locations when `/vN` does not exist.
+    if (/^\/v\d+\//.test(raw) && !fs.existsSync("/" + raw.split("/")[1])) continue;
     const resolved = resolvePathReal(expandTilde(raw), cwd);
     hop?.(raw, resolved);
     if (roles) (roles.roleAt(idx) === "read" ? writeEvidence.read : writeEvidence.other).add(resolved);

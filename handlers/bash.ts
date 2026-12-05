@@ -20,7 +20,14 @@ export async function handleBash(
     };
   }
 
-  const request: BashRequest = { type: "bash", command: cmd, cwd: ctx.cwd };
+  const bypassSandbox = (event.input as { bypassSandbox?: unknown })?.bypassSandbox === true;
+  const request: BashRequest = {
+    type: "bash",
+    command: cmd,
+    cwd: ctx.cwd,
+    toolCallId: event.toolCallId,
+    ...(bypassSandbox ? { bypassSandbox: true } : {}),
+  };
 
   return await gate(request, ctx, store, (decision, result) =>
     rejectBash(decision, result, store, ctx),

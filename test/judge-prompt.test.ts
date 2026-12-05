@@ -405,28 +405,28 @@ describe("judgeVerdictBlock", () => {
 
   it("approve → APPROVE with the verdict's own risk", () => {
     expect(judgeVerdictBlock(v("approve", "low"), 1)).toBe(
-      "Ex.\n→ APPROVE (low, s1)",
+      "✓ APPROVE (low): Ex.",
     );
   });
 
   it("deny → REJECT", () => {
-    expect(judgeVerdictBlock(v("deny", "high"), 2)).toContain("→ REJECT (high, s2)");
+    expect(judgeVerdictBlock(v("deny", "high"), 2)).toContain("✗ REJECT (high, +ctx)");
   });
 
   it("defer → DEFER (distinct from REJECT — 'could not verify' ≠ 'saw something bad')", () => {
     const block = judgeVerdictBlock(v("defer", "medium"), 1);
-    expect(block).toContain("→ DEFER (medium, s1)");
+    expect(block).toContain("⚠ DEFER (medium)");
     expect(block).not.toContain("REJECT");
   });
 
   it("risk is independent of the verdict word (defer can carry any risk)", () => {
-    expect(judgeVerdictBlock(v("defer", "low"), 1)).toContain("→ DEFER (low, s1)");
-    expect(judgeVerdictBlock(v("approve", "medium"), 2)).toContain("→ APPROVE (medium, s2)");
+    expect(judgeVerdictBlock(v("defer", "low"), 1)).toContain("⚠ DEFER (low)");
+    expect(judgeVerdictBlock(v("approve", "medium"), 2)).toContain("✓ APPROVE (medium, +ctx)");
   });
 
-  it("note appends after · on the arrow line (the /dspa not-auto-allowed case)", () => {
+  it("note appends after · inside the compact verdict header (the /dspa not-auto-allowed case)", () => {
     expect(judgeVerdictBlock(v("approve", "medium"), 1, "risk > low")).toContain(
-      "→ APPROVE (medium, s1) · risk > low",
+      "✓ APPROVE (medium · risk > low): Ex.",
     );
   });
 });
@@ -890,8 +890,8 @@ describe("D32: a judged script payload is not re-litigated", () => {
     const ctx = makeCtx(fakeModel()).ctx;
     const fresh = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
     const hit = await getStage2Outcome(makePd("python3 job.py", tmp), ctx, createStore(), deps([]));
-    expect(judgeVerdictBlock(fresh.verdict!, 2)).toContain("(low, s2)");
-    expect(judgeVerdictBlock(hit.verdict!, 2)).toContain("(low, s2 cached)");
+    expect(judgeVerdictBlock(fresh.verdict!, 2)).toContain("(low, +ctx)");
+    expect(judgeVerdictBlock(hit.verdict!, 2)).toContain("(low, +ctx, cached)");
   });
 
   it("the ledger carries one script line per stage-2 pass, reused marked, sha per payload", async () => {

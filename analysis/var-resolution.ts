@@ -143,6 +143,81 @@ function isNumericOrArithValue(raw: string): boolean {
   return PURE_INT_RE.test(v) || PURE_ARITH_RE.test(v);
 }
 
+/**
+ * Resolve a `$(mktemp ...)` substitution whose output is provably inside the
+ * system temp directory (`/tmp` / `os.tmpdir()`). Rejects shell operators,
+ * nested expansions, `..`, or explicit `-p`/`--tmpdir`/template dirs outside
+ * temp (fail closed).
+ */
+function resolveMktempSubstitution(inner: string): SubResult {
+  const trimmed = inner.trim();
+  if (!/^mktemp(?:\s|$)/.test(trimmed)) return null;
+  if (/[;|&$`<>()\\\n]/.test(trimmed)) return null;
+  const words = trimmed.split(/\s+/);
+  if (words[0] !== "mktemp") return null;
+  const tmpRoots = [...new Set(["/tmp", os.tmpdir()].map((d) => resolvePathReal(d, "/")))];
+  const inTemp = (p: string): boolean => {
+    const r = resolvePathReal(p, "/");
+    return tmpRoots.some((root) => r === root || r.startsWith(root + "/"));
+  };
+  let useTmpdir = false;
+  let customDir: string | null = null;
+  const positionals: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i].replace(/^(['"])(.*)\1$/, "$2");
+    if (w === "--") {
+      for (let j = i + 1; j < words.length; j++) positionals.push(words[j].replace(/^(['"])(.*)\1$/, "$2"));
+      break;
+    }
+    if (w === "-p") {
+      const next = words[++i]?.replace(/^(['"])(.*)\1$/, "$2");
+      if (!next || next.includes("..")) return null;
+      customDir = next;
+      continue;
+    }
+    if (w.startsWith("--tmpdir=")) {
+      const dir = w.slice("--tmpdir=".length);
+      if (!dir || dir.includes("..")) return null;
+      customDir = dir;
+      continue;
+    }
+    if (w === "--tmpdir") { useTmpdir = true; continue; }
+    if (w.startsWith("--suffix=")) {
+      if (w.includes("/") || w.includes("..")) return null;
+      continue;
+    }
+    if (w.startsWith("-")) {
+      if (!/^-[dqutV]+$/.test(w)) return null;
+      if (w.includes("t")) useTmpdir = true;
+      continue;
+    }
+    positionals.push(w);
+  }
+  if (positionals.length > 1) return null;
+  const tmpl = positionals[0];
+  if (tmpl) {
+    if (tmpl.includes("..")) return null;
+    if (tmpl.includes("/")) {
+      if (useTmpdir || customDir) return null;
+      if (!path.isAbsolute(tmpl) || !inTemp(path.dirname(tmpl))) return null;
+      return { kind: "literal", value: path.join(path.dirname(tmpl), "mktemp-placeholder"), globCollapsed: true };
+    }
+  }
+  const baseDir = customDir ? customDir : os.tmpdir();
+  if (!path.isAbsolute(baseDir) || !inTemp(baseDir)) return null;
+  return { kind: "literal", value: path.join(baseDir, "mktemp-placeholder"), globCollapsed: true };
+}
+
+/** True when `rest` is a static relative suffix (`/sub/path` or `/dist/*.js`)
+ *  that stays strictly under a cwdLocal directory (no `..`, no expansions). */
+function isSafeCwdLocalTail(rest: string): boolean {
+  if (rest === "") return true;
+  if (!rest.startsWith("/")) return false;
+  if (/[$`{}]/.test(rest)) return false;
+  if (/(^|\/)\.\.(\/|$)/.test(rest)) return false;
+  return true;
+}
+
 /** Parse a `${NAME}` / `${NAME:-default}` expression (balanced braces).
  *  Other ${…} forms (arithmetic, ${#x}, …) → null. */
 function parseVarExpr(v: string, start: number): { name: string; def: string | null; end: number } | null {
@@ -233,7 +308,10 @@ function resolveValue(raw: string, depth: number, assignments: Map<string, strin
     return { kind: "literal", value: "0", globCollapsed: true };
   }
   if (val.startsWith("$(") && /^\$\((.*)\)$/s.test(val)) {
-    if (isCwdLocalSubstitution(val.slice(2, -1))) return { kind: "cwdLocal" };
+    const inner = val.slice(2, -1);
+    if (isCwdLocalSubstitution(inner)) return { kind: "cwdLocal" };
+    const mk = resolveMktempSubstitution(inner);
+    if (mk) return mk;
     return null; // other substitutions — runtime value
   }
   const sub = substitute(val, assignments, depth, homeStatic);
@@ -275,7 +353,7 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
       const r = resolveRef(expr.name, expr.def, assignments, depth, homeStatic);
       if (r === null) return null;
       if (r.kind === "cwdLocal") {
-        if (out !== "" || expr.end !== v.length) return null;
+        if (out !== "" || !isSafeCwdLocalTail(v.slice(expr.end))) return null;
         return r;
       }
       if (r.globCollapsed) collapsed = true;
@@ -303,7 +381,7 @@ function substitute(v: string, assignments: Map<string, string[]>, depth: number
     const r = resolveRef(m[0], null, assignments, depth, homeStatic);
     if (r === null) return null;
     if (r.kind === "cwdLocal") {
-      if (out !== "" || i + 1 + m[0].length !== v.length) return null;
+      if (out !== "" || !isSafeCwdLocalTail(v.slice(i + 1 + m[0].length))) return null;
       return r;
     }
     if (r.globCollapsed) collapsed = true;
@@ -506,6 +584,21 @@ function resolveAt(
   if (ref.kind === "cwdLocal") return land({ kind: "cwdLocal" }); // in-list words are base-relative by construction
   const visible = visibleAssignments(segments, idx, assignments);
   const variants = pinVariants(visible);
+  // Loop over variable expressions (`for x in $f; do cat "$x"; done`):
+  // resolve every expression word in `ref.words` through visible assignments
+  // and take the worst case (sentinel > outside > inside).
+  if (ref.kind === "loopExpr" && ref.words?.length) {
+    const exprPins = variants ?? [visible];
+    const outside: string[] = [];
+    for (const pin of exprPins) {
+      for (const w of ref.words) {
+        const r = land(resolveValue(w, 0, pin, homeStatic));
+        if (r.kind === "sentinel") return r;
+        if (r.kind === "outside") outside.push(...r.paths);
+      }
+    }
+    return outside.length ? { kind: "outside", paths: [...new Set(outside)] } : { kind: "inside" };
+  }
   // Ambiguity beyond the cap: resolve against the map as it stands, where a
   // multi-valued name lands on the marker as it always did.
   if (variants === null) return land(resolveValue(ref.raw, 0, visible, homeStatic));

@@ -183,7 +183,7 @@ describe("updateStatus", () => {
     recordDspaAutoAllowed("llama-cpp/Qwen3.8-27B", "ls");
     setDspaJudging(2, ctx);
     updateStatus(ctx);
-    expect(status).toBe("» DSPA: 1a — judging stage 2…");
+    expect(status).toBe("» DSPA: 1a — judging +ctx…");
     setDspaJudging(null, ctx);
     updateStatus(ctx);
     expect(status).toBe("» DSPA: 1a");
@@ -193,7 +193,7 @@ describe("updateStatus", () => {
     setDspatActive(true);
     setDspatJudging(1, ctx);
     updateStatus(ctx);
-    expect(status).toBe("◎ DSPAT — judging stage 1…");
+    expect(status).toBe("◎ DSPAT — judging…");
     setDspatJudging(null, ctx);
     updateStatus(ctx);
     expect(status).toBe("◎ DSPAT");

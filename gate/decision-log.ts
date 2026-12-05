@@ -424,6 +424,47 @@ export function logDecision(
 }
 
 /**
+ * D4/D6: record an agent-facing denial (`kind: "deny"`) — an explicit judge
+ * `deny` or avoidable floor stop returned directly to the agent instead of
+ * prompting the user. Plumbing-only `reason` (e.g. `dspa: judge denied (stage 2)`).
+ */
+export function logDspaDeny(
+  request: PermissionRequest,
+  reason: string,
+  fields: DecisionLogFields = {},
+): void {
+  try {
+    const file = resolveLogPath();
+    if (!file) return;
+    const target = targetOf(request);
+    const entry: DecisionLogEntry = {
+      ts: new Date().toISOString(),
+      tool: request.type,
+      kind: "deny",
+      mode: "dspa",
+      dspa: fields.dspa,
+      stopClass: fields.stopClass,
+      stopDetail: fields.stopDetail,
+      judgeVerdict: fields.judgeVerdict,
+      judgeStage: fields.judgeStage,
+      judgeModel: fields.judgeModel,
+      judgeSkipped: fields.judgeSkipped,
+      judgeExplain: fields.judgeExplain,
+      judgePaths: fields.judgePaths,
+      judgePathsMore: fields.judgePathsMore,
+      floorMisses: fields.floorMisses,
+      reason,
+      target: target.slice(0, MAX_TARGET_LEN),
+      cwd: "cwd" in request ? request.cwd : undefined,
+    };
+    if (target.length > MAX_TARGET_LEN) entry.targetCut = true;
+    appendJsonl(file, JSON.stringify(entry) + "\n");
+  } catch {
+    /* never throw */
+  }
+}
+
+/**
  * Append one line to a JSONL log with size-based rotation. Shared by the
  * decision log and the unresolved-token log.
  */

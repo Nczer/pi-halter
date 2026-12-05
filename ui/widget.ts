@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
@@ -7,7 +8,7 @@ import {
 } from "./path-display";
 import { store } from "../gate/store";
 import { isDspActive } from "../modes/dsp-mode";
-import { isDspaActive, getDspaStats, getDspaJudgingStage } from "../modes/dspa-mode";
+import { isDspaActive, isD4Degraded, getDspaStats, getDspaJudgingStage } from "../modes/dspa-mode";
 import { isDspatActive, getDspatStats, getDspatJudgingStage } from "../modes/dspat-mode";
 import {judgeStatus} from "../judge/verdict";
 
@@ -158,6 +159,8 @@ export function updateStatus(ctx: ExtensionContext): void {
   const accreditedDirItems = filterSubPaths([...store.listAccreditedDirs()]);
   const writeDirItems = filterSubPaths([...store.listAllowedWriteDirs()]);
   const pkgItems = [...store.listTrustedPackages()];
+  const hostItems = [...store.listTrustedHosts()];
+  const scriptItems = [...store.listApprovedScriptShas().keys()].map((p) => path.basename(p));
   const toolGrantItems = [...store.listToolGrants()];
   const cwdItems = store
     .listAllowedBashCwds()
@@ -179,6 +182,8 @@ export function updateStatus(ctx: ExtensionContext): void {
     allWritePaths.length > 0 ||
     cwdItems.length > 0 ||
     pkgItems.length > 0 ||
+    hostItems.length > 0 ||
+    scriptItems.length > 0 ||
     toolGrantItems.length > 0;
 
   // Legacy widget ids (pre-status migration, incl. the pre-merge per-mode
@@ -220,6 +225,7 @@ export function updateStatus(ctx: ExtensionContext): void {
     // no verdict to weigh, the mode can only prompt, and a bare `» DSPA` reads
     // as if it could auto-allow.
     const tags: string[] = [];
+    if (isD4Degraded()) tags.push("degraded");
     if (judgeState === "off") tags.push("judge off");
     if (s.model !== null && s.model !== sessionRef) tags.push(s.model.split("/").pop() ?? s.model);
     const tagTail = tags.length > 0 ? ` (${tags.join(" · ")})` : "";
@@ -239,14 +245,20 @@ export function updateStatus(ctx: ExtensionContext): void {
     // indicator, restored on the status line (setDspaJudging refreshes the
     // status at every transition).
     const judgingStage = getDspaJudgingStage();
-    const judgingTail = judgingStage !== null ? ` — judging stage ${judgingStage}…` : "";
+    const judgingTail =
+      judgingStage === 2 ? " — judging +ctx…"
+      : judgingStage === 1 ? " — judging…"
+      : "";
     main = theme.fg("accent", theme.bold(`» DSPA${tagTail}${body}${judgingTail}`));
   } else if (isDspatActive() && judgeOk) {
     const s = getDspatStats();
     // Agreement counter only — updateStatus re-runs after every recorded
     // outcome, so live. The judging tail works the same as the DSPA line.
     const judgingStage = getDspatJudgingStage();
-    const judgingTail = judgingStage !== null ? ` — judging stage ${judgingStage}…` : "";
+    const judgingTail =
+      judgingStage === 2 ? " — judging +ctx…"
+      : judgingStage === 1 ? " — judging…"
+      : "";
     main = theme.fg(
       "accent",
       theme.bold((s.total > 0 ? `◎ DSPAT: ${s.agreed}/${s.total} agreed` : "◎ DSPAT") + judgingTail),
@@ -280,6 +292,14 @@ export function updateStatus(ctx: ExtensionContext): void {
     if (pkgItems.length > 0) {
       // D10: trusted packages (fetchable run forms — npx/uvx/dlx …)
       segments.push({ label: "Pkg", text: capList(pkgItems, 5) });
+    }
+    if (hostItems.length > 0) {
+      // Trusted egress hosts (session)
+      segments.push({ label: "Host", text: capList(hostItems, 4) });
+    }
+    if (scriptItems.length > 0) {
+      // Operator-approved script hashes (session, until edited)
+      segments.push({ label: "Script", text: capList(scriptItems, 3) });
     }
     if (cwdItems.length > 0) {
       // Cwd-bound bash grants (relative-path tools): shown with the cwd

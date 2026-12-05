@@ -20,6 +20,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {Decision, PermissionRequest} from "../decide/types";
+import { analyzeCommand } from "../analysis/command-analysis";
 import { synthesizeManualBashPrompt } from "../decide/bash-rules";
 import { findExecutedScripts } from "../analysis/script-payload";
 import { judgeStatus } from "../judge/verdict";
@@ -64,7 +65,16 @@ export async function applyDspaConversions(
   store: Store,
   ctx: ExtensionContext,
 ): Promise<Decision> {
-  if (decision.kind !== "auto-allow" || !dspaWriteProbeActive(ctx)) {
+  if (decision.kind !== "auto-allow") return decision;
+  // Explicit per-call sandbox bypass in /dspa: always surface a human prompt
+  // (never silently auto-allow on the host), even for commands that manual
+  // mode would auto-allow or when the judge is off.
+  if (request.type === "bash" && request.bypassSandbox && isDspaActive() && ctx.hasUI) {
+    const analysis = decision.analysis ?? (await analyzeCommand(request.command, request.cwd));
+    const synthetic = synthesizeManualBashPrompt(request, store, analysis);
+    if (synthetic?.kind === "prompt") return synthetic;
+  }
+  if (!dspaWriteProbeActive(ctx)) {
     return decision;
   }
   // D3: file-write probe (skipped for in-cwd writes when judgeInCwdWrites is false).

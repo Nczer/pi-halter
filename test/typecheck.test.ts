@@ -18,11 +18,19 @@ const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 describe("typecheck", () => {
   it("tsc --noEmit is clean over source and tests", () => {
-    const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-    const run = spawnSync(process.execPath, [tsc, "--noEmit", "-p", join(repoRoot, "tsconfig.json")], {
-      encoding: "utf8",
-    });
-    const output = `${run.stdout}${run.stderr}`.trim();
+    let tscPath: string | null = null;
+    try {
+      tscPath = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+    } catch {
+      tscPath = null;
+    }
+    const tsconfig = join(repoRoot, "tsconfig.json");
+    const run = tscPath
+      ? spawnSync(process.execPath, [tscPath, "--noEmit", "-p", tsconfig], { encoding: "utf8" })
+      : spawnSync("tsc", ["--noEmit", "-p", tsconfig], { encoding: "utf8" });
+    expect(run.error, `tsc spawn error: ${run.error?.message ?? ""}`).toBeUndefined();
+    const output = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim();
     expect(output, `tsc --noEmit:\n${output}`).toBe("");
+    expect(run.status, `tsc exit code: ${run.status}`).toBe(0);
   }, 60_000);
 });

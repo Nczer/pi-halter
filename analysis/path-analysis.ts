@@ -1,7 +1,7 @@
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import { allowedReadPaths, allowedWritePaths, warnPaths, isTrustedScriptPath } from "../config";
+import { allowedReadPaths, allowedWritePaths, warnPaths, PROC_SECRET_RE, isTrustedScriptPath } from "../config";
 import { under, isUnresolvedPath, expandTilde } from "./path-util";
 
 // ── Relative path detection ──
@@ -260,6 +260,9 @@ function checkPatternsResolved(filePath: string, resolved: string, patterns: str
 }
 
 export function isPathWarnedResolved(filePath: string, resolved: string): { warned: boolean; matchedRule: string | null } {
+  const procMatch = PROC_SECRET_RE.exec(resolved) ?? PROC_SECRET_RE.exec(filePath);
+  if (procMatch) return { warned: true, matchedRule: `/proc/*/${procMatch[1].toLowerCase()}` };
+
   const matched = checkPatternsResolved(filePath, resolved, warnPaths);
   if (matched) return { warned: true, matchedRule: matched };
 

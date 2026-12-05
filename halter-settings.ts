@@ -98,6 +98,14 @@ export const HALTER_DEFAULTS: Record<string, unknown> = {
   /** Operator-trusted package names for fetchable run forms (npx, uvx, dlx),
    *  read once at activation (same contract as readDirs). */
   trustedPackages: [],
+  /** Operator-trusted egress hostnames (e.g. "github.com") whose non-fetch
+   *  egress (`git push`, curl/ssh/scp) may stand down from the floor to the
+   *  judge. Read once at activation (same contract as readDirs/trustedPackages). */
+  trustedHosts: [],
+  /** OS terminal sandbox (`bwrap` on Linux / `sandbox-exec` on macOS)
+   *  for workspace-scoped `/dspa` commands (default true; graceful no-op when
+   *  no backend is available; toggle via `/halter-sandbox`). */
+  sandbox: true,
 };
 
 /**
@@ -130,6 +138,23 @@ export function readConfigTrustedPackages(filePath: string = settingsExtPath()):
   const v = readSettingsFile(filePath)["trustedPackages"];
   if (!Array.isArray(v)) return [];
   return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+}
+
+/** Operator-trusted egress hostnames from settings-ext.json (`halter.trustedHosts`). */
+export function readConfigTrustedHosts(filePath: string = settingsExtPath()): string[] {
+  const v = readSettingsFile(filePath)["trustedHosts"];
+  if (!Array.isArray(v)) return [];
+  return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+}
+
+/** Whether the OS sandbox tier is enabled (`halter.sandbox`, default true). */
+export function readSandboxEnabled(filePath: string = settingsExtPath()): boolean {
+  return readSettingsFile(filePath)["sandbox"] !== false;
+}
+
+/** Persist the OS sandbox toggle (`halter.sandbox`). */
+export function writeSandboxEnabled(enabled: boolean, filePath: string = settingsExtPath()): void {
+  writeSettings({ sandbox: enabled }, filePath);
 }
 
 /**

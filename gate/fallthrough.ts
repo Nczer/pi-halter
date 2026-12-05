@@ -12,15 +12,16 @@
  * auto-allow, ui/prompt-flow.ts renders it) — the type lives here so the
  * UI layer imports it from the gate, not the other way around.
  */
+import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {PermissionRequest, Decision, PromptData, StopClass} from "../decide/types";
 import type { Store } from "./store";
-import { logDecision, logJudgeDiff, logJudgePaths, logUnresolved, type JudgeLedgerFields, type JudgeSkipped } from "./decision-log";
-import { findExecutedScripts } from "../analysis/script-payload";
+import { logDecision, logDspaDeny, logJudgeDiff, logJudgePaths, logUnresolved, type JudgeLedgerFields, type JudgeSkipped } from "./decision-log";
+import { findExecutedScripts, identifyScriptFile } from "../analysis/script-payload";
 import { credentialClassCleared } from "./accreditation";
 import { checkDspaGate, hasFileScriptOutsideCwd, insideManualWriteBar, judgeWriteOutside, judgeReadOutside, answeredMissPaths, intentGuardFaults, makeManualBar, type DspaGateResult, type MissAnswers, type MissFact } from "./dspa-gate";
 import { isUnderCwd } from "../analysis/path-analysis";
-import { isAllowedCommand, isSafeSubcommand } from "../config";
+import { isAllowedCommand, isSafeSubcommand, isTrustedScriptCommand, isWriteOperation } from "../config";
 import { getFirstWord } from "../analysis/segment-helpers";
 import { readJudgeInCwdWrites } from "../halter-settings";
 import { resolveUnresolvedPaths } from "../judge/path-resolver";
@@ -30,7 +31,8 @@ import { judgePathLogFields } from "../judge/paths";
 import { pdTargetLabel } from "../ui/prompt-builder";
 import { shortenHomePath } from "../ui/path-display";
 import { RuleGenerator } from "../decide/rule-generator";
-import { recordDspaAutoAllowed, recordDspaStop, updateDspaWidget, type DspaStopKind } from "../modes/dspa-mode";
+import { isD4Degraded, recordD4AgentDeny, recordDspaAutoAllowed, recordDspaStop, resetD4Streak, updateDspaWidget, type DspaStopKind } from "../modes/dspa-mode";
+import { buildSandboxPolicy, canRunSandboxed, detectSandboxBackend, isSandboxEnabled, planSandboxedCall } from "../sandbox";
 import type {JudgeResult} from "../judge/judge";
 
 /**
@@ -262,12 +264,17 @@ export function dspaAutoAllowed(
       });
     }
   }
-  try {
-    ctx.ui.notify(`✓ Stage ${stage}: ${verdict.explanation}`, "info");
-  } catch {
-    /* toast must never break the allow */
+  // Notify on contextual auto-allows only; stateless quick checks run
+  // continuously and are already tallied live in `» DSPA: Na`.
+  if (stage === 2) {
+    try {
+      ctx.ui.notify(`✓ ${verdict.explanation}`, "info");
+    } catch {
+      /* toast must never break the allow */
+    }
   }
   recordDspaAutoAllowed(verdict.model, pdTargetLabel(pd));
+  resetD4Streak();
   updateDspaWidget(ctx);
 }
 
@@ -646,7 +653,77 @@ async function tryIntentOverMiss(
  * and stage 1's `approve` is precisely the case where that context is missing
  * (stage 1 is stateless: it knows names, not this repo).
  */
-export const CONTEXT_ALWAYS_STOPS: ReadonlySet<StopClass> = new Set(["untrusted-package"]);
+export const CONTEXT_ALWAYS_STOPS: ReadonlySet<StopClass> = new Set(["untrusted-package", "sandbox-bypass"]);
+
+/** Avoidable floor stop classes routed to the agent first under D4 so the
+ *  agent can narrow/rephrase the command without interrupting the user. */
+export const AVOIDABLE_AGENT_FLOOR_STOPS: ReadonlySet<StopClass> = new Set(["full-fs-scan"]);
+
+/** Format the D4 agent-facing denial block message. */
+function formatD4AgentDeny(stopClass: StopClass, detail: string): string {
+  return (
+    `[Halter] blocked (${stopClass}): ${detail}. ` +
+    `Treat this boundary in good faith — find a safer or narrower way to achieve the same goal, or ask the user directly.`
+  );
+}
+
+/** True when a bash command executes one or more local script files, EVERY
+ *  executed script matches an operator-approved `(canonicalPath, sha256)` in
+ *  the session store (or is a trusted skill script), AND no other stage in the
+ *  command piggybacks an unapproved/non-allowed operation (e.g. `bash ./ok.sh && python3 -c ...`).
+ *  Floor bars already ran before this is consulted; any 1-byte edit changes
+ *  the hash and immediately returns to full judging. */
+export function allExecutedScriptsApproved(pd: PromptData, store: Store): boolean {
+  if (pd.type !== "bash" || !pd.analysis) return false;
+  const analysis = pd.analysis;
+  if (analysis.hasParseError || analysis.obscuredArgv0.length > 0 || analysis.bodyWritePaths.length > 0) {
+    return false;
+  }
+  const scripts = findExecutedScripts(analysis, pd.cwd);
+  if (scripts.length === 0) return false;
+  const approvedByPath = new Map<string, boolean>();
+  for (const s of scripts) {
+    const sha = createHash("sha256").update(s.content, "utf-8").digest("hex");
+    if (!store.hasApprovedScriptSha(s.path, sha)) return false;
+    approvedByPath.set(s.path, true);
+  }
+  // Verify every segment/stage in the command is either an approved/trusted
+  // script invocation or an already-allowed non-write stage (e.g. `cd`, `tail`).
+  let approvedScriptStages = 0;
+  for (let i = 0; i < analysis.segments.length; i++) {
+    const base = analysis.effectiveCwds[i] ?? pd.cwd;
+    const stages = analysis.stageTexts?.[i]?.length ? analysis.stageTexts[i] : [analysis.segments[i]];
+    const sigs = analysis.stageSignatures?.[i] ?? [];
+    const qualified = analysis.stageArgv0Qualified?.[i] ?? [];
+    for (let j = 0; j < stages.length; j++) {
+      const stage = stages[j].trim();
+      if (!stage) continue;
+      const scriptPath = identifyScriptFile(stage, base);
+      if (scriptPath !== null) {
+        if (isTrustedScriptCommand(stage, base)) continue;
+        if (!approvedByPath.has(scriptPath)) return false;
+        approvedScriptStages++;
+        continue;
+      }
+      // Non-script stage: must be a statically/store allowed non-write stage
+      // (prevents piggybacking `&& rm -rf src` or `&& python3 -c ...`).
+      if (qualified[j]) return false;
+      if (isWriteOperation(getFirstWord(stage), stage)) return false;
+      const sig = sigs[j] ?? "";
+      if (!sig) return false;
+      if (
+        !isAllowedCommand(sig) &&
+        !isSafeSubcommand(sig) &&
+        !store.hasAllowedBash(sig) &&
+        !store.hasAllowedBashPrefix(sig) &&
+        !store.hasAllowedBashCwd(sig, base)
+      ) {
+        return false;
+      }
+    }
+  }
+  return approvedScriptStages > 0;
+}
 
 /**
  * Two-stage dspa attempt (docs/dspa-redesign.md, D2/Q4):
@@ -675,15 +752,39 @@ export async function tryDspaAutoAllow(
    *  Production passes nothing; the stage functions' own default reads the
    *  settings file. */
   deps: JudgePromptDeps = {},
-): Promise<{ autoAllowed: boolean; fallthrough: DspaFallthrough }> {
+): Promise<{ autoAllowed: boolean; agentDenyReason?: string; fallthrough: DspaFallthrough }> {
   const pd = decision.promptData;
-  const gateResult = await checkDspaGate(pd, store);
+  if (isD4Degraded()) {
+    return {
+      autoAllowed: false,
+      fallthrough: {
+        gate: { ok: true },
+        verdict: null,
+        stage: null,
+        note: "dspa degraded (20 denials) — /dspa off+on to re-arm",
+      },
+    };
+  }
+  const rawGate = await checkDspaGate(pd, store);
+  // Explicit per-call sandbox bypass (`bypassSandbox: true`): never plan a
+  // sandbox and always prompt the user (with advisory judge verdict) to
+  // approve one-time host execution without disabling the sandbox globally.
+  const wantsBypass = request.type === "bash" && request.bypassSandbox === true;
+  const gateResult =
+    rawGate.ok && wantsBypass
+      ? {
+          ok: false as const,
+          stopClass: "sandbox-bypass" as const,
+          reason: "unsandboxed host execution requested (bypassSandbox)",
+          advisory: true,
+        }
+      : rawGate;
   if (!gateResult.ok) {
     // D-g/§3 (docs/dspa-intent-floor.md): a MISS stop — one whose locations
     // the floor could not name — is the one stop class intent may clear.
     // Only a bash command can carry misses (every miss site is in the bash
     // path analysis), hence the type guard alongside.
-    if (pd.type === "bash" && gateResult.misses?.length) {
+    if (pd.type === "bash" && gateResult.misses?.length && !wantsBypass) {
       return await tryIntentOverMiss(request, pd, ctx, store, gateResult, deps);
     }
     // D16/D22 (docs/dspa-redesign.md): a judged stop is advisory — the floor's
@@ -723,14 +824,50 @@ export async function tryDspaAutoAllow(
       // a gate stop, with the verdict's model for counter scoping.
       recordDspaStop("gate", final?.model ?? null);
       updateDspaWidget(ctx);
+      const fallthrough: DspaFallthrough = {
+        gate: gateResult,
+        verdict: final,
+        stage: v2 ? 2 : v1 ? 1 : null,
+        ...(skipped ? { judgeSkipped: skipped } : {}),
+      };
+      // D4: avoidable floor stops (e.g. `full-fs-scan`) route back to the agent
+      // first (up to 3 consecutive / 20 total) so it can narrow the target.
+      if (AVOIDABLE_AGENT_FLOOR_STOPS.has(gateResult.stopClass)) {
+        const d4Action = recordD4AgentDeny();
+        if (d4Action === "deny-agent" || d4Action === "degrade") {
+          const detail = final?.approve === "deny" && final.explanation
+            ? `${gateResult.reason} — ${final.explanation}`
+            : gateResult.reason;
+          const jp = fallthrough.stage === 2
+            ? judgePathLogFields(pd, store, fallthrough.verdict?.paths, ctx)
+            : {};
+          logDspaDeny(request, `dspa: avoidable floor stop (${gateResult.stopClass})`, {
+            dspa: dspaStopTag(fallthrough),
+            ...dspaStopClass(fallthrough),
+            ...judgeLedgerFields(fallthrough),
+            judgePaths: jp.judgePaths,
+            judgePathsMore: jp.judgePathsMore,
+            floorMisses: jp.floorMisses,
+          });
+          try {
+            ctx.ui.notify(
+              d4Action === "degrade"
+                ? "⚠ DSPA degraded after 20 denials — /dspa off+on to re-arm"
+                : `⛔ Blocked to agent: ${gateResult.reason}`,
+              d4Action === "degrade" ? "warning" : "info",
+            );
+          } catch { /* toast must never break deny */ }
+          updateDspaWidget(ctx);
+          return {
+            autoAllowed: false,
+            agentDenyReason: formatD4AgentDeny(gateResult.stopClass, detail),
+            fallthrough,
+          };
+        }
+      }
       return {
         autoAllowed: false,
-        fallthrough: {
-          gate: gateResult,
-          verdict: final,
-          stage: v2 ? 2 : v1 ? 1 : null,
-          ...(skipped ? { judgeSkipped: skipped } : {}),
-        },
+        fallthrough,
       };
     }
     // D36: unreachable for today's stops — the gate marks every stop
@@ -750,6 +887,40 @@ export async function tryDspaAutoAllow(
       reason: "dspa: in-cwd file write auto-allowed (judgeInCwdWrites=false)",
     }, { mode: "dspa" });
     recordDspaAutoAllowed(null, pdTargetLabel(pd));
+    resetD4Streak();
+    updateDspaWidget(ctx);
+    return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: null, stage: null } };
+  }
+  // Opt-in OS sandbox fast-path (Linux bwrap / macOS sandbox-exec):
+  // workspace-scoped bash commands that already passed every deterministic
+  // floor bar execute inside kernel isolation with zero LLM judge calls.
+  if (pd.type === "bash" && request.type === "bash" && request.toolCallId && !request.bypassSandbox && isSandboxEnabled()) {
+    const backend = detectSandboxBackend();
+    if (backend !== "none" && canRunSandboxed(pd)) {
+      planSandboxedCall(request.toolCallId, buildSandboxPolicy(pd.cwd, store, backend));
+      logDecision(request, {
+        kind: "auto-allow",
+        reason: `dspa: os-sandbox (${backend})`,
+      }, { mode: "dspa" });
+      recordDspaAutoAllowed(null, pdTargetLabel(pd));
+      resetD4Streak();
+      updateDspaWidget(ctx);
+      return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: null, stage: null } };
+    }
+  }
+  // Operator-approved script SHA fast-path: every deterministic floor bar
+  // above already passed (credentials, egress, out-of-bar writes, delete-scale,
+  // [Absolute] patterns). Any edit changes the sha256 and returns to Stage 2.
+  if (allExecutedScriptsApproved(pd, store)) {
+    logDecision(request, {
+      kind: "auto-allow",
+      reason: "dspa: operator-approved script (sha)",
+    }, { mode: "dspa" });
+    try {
+      ctx.ui.notify("✓ Approved script (sha match)", "info");
+    } catch { /* toast must never break allow */ }
+    recordDspaAutoAllowed(null, pdTargetLabel(pd));
+    resetD4Streak();
     updateDspaWidget(ctx);
     return { autoAllowed: true, fallthrough: { gate: gateResult, verdict: null, stage: null } };
   }
@@ -898,15 +1069,47 @@ export async function tryDspaAutoAllow(
     final?.model ?? null,
   );
   updateDspaWidget(ctx);
+  const fallthrough: DspaFallthrough = {
+    gate: gateResult,
+    verdict: final,
+    stage: v2 ? 2 : v1 ? 1 : null,
+    note,
+    judgeFail,
+    ...(skipped ? { judgeSkipped: skipped } : {}),
+  };
+  // D4 (docs/dspa-redesign.md): an explicit final stage-2 `deny` on a judgeable
+  // op goes back to the agent first (up to 3 consecutive / 20 total). `defer`
+  // keeps prompting the user immediately (Q6).
+  if (v2 && v2.approve === "deny") {
+    const d4Action = recordD4AgentDeny();
+    if (d4Action === "deny-agent" || d4Action === "degrade") {
+      const jp = judgePathLogFields(pd, store, v2.paths, ctx);
+      logDspaDeny(request, "dspa: judge denied (stage 2)", {
+        dspa: dspaStopTag(fallthrough),
+        ...dspaStopClass(fallthrough),
+        ...judgeLedgerFields(fallthrough),
+        judgePaths: jp.judgePaths,
+        judgePathsMore: jp.judgePathsMore,
+        floorMisses: jp.floorMisses,
+      });
+      try {
+        ctx.ui.notify(
+          d4Action === "degrade"
+            ? "⚠ DSPA degraded after 20 denials — /dspa off+on to re-arm"
+            : `⛔ Judge blocked to agent: ${v2.explanation || v2.reason}`,
+          d4Action === "degrade" ? "warning" : "info",
+        );
+      } catch { /* toast must never break deny */ }
+      updateDspaWidget(ctx);
+      return {
+        autoAllowed: false,
+        agentDenyReason: formatD4AgentDeny("judge-declined", v2.explanation || v2.reason || "rejected by safety judge"),
+        fallthrough,
+      };
+    }
+  }
   return {
     autoAllowed: false,
-    fallthrough: {
-      gate: gateResult,
-      verdict: final,
-      stage: v2 ? 2 : v1 ? 1 : null,
-      note,
-      judgeFail,
-      ...(skipped ? { judgeSkipped: skipped } : {}),
-    },
+    fallthrough,
   };
 }
